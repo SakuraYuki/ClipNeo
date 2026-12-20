@@ -3,7 +3,7 @@
 /dist/
 
 /packaging/.signing-identity
-/AGENTS.md
+/AGENTS.local.md
 .env
 .env.*
 *.sqlite3*
