@@ -1,6 +1,6 @@
 [package]
 name = "clipneo"
-version = "0.6.6"
+version = "0.7.0"
 edition = "2024"
 publish = false
 
@@ -16,7 +16,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "multipart"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+clipneo-core={path="core"}
 tokio = { version = "1", features = ["rt", "time", "net", "sync", "macros"] }
 tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
 gpui = "0.3.0"
@@ -38,7 +38,7 @@ core-graphics = { version = "0.25", features = ["elcapitan"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse","Win32_UI_WindowsAndMessaging"] }
-clipboard-win = "5.5"
+clipboard-win = {version="5.5",features=["monitor"]}
 
 [profile.dev]
 debug = 0
@@ -48,4 +48,4 @@ debug = 0
 embed-resource = "3"
 
 [workspace]
-members = ["server/thumbnail"]
+members = ["core","server/thumbnail","server/native"]

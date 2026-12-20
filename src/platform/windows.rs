@@ -21,8 +21,18 @@ pub fn revision() -> u64 {
     raw::seq_num().map_or(0, |n| u64::from(n.get()))
 }
 
-pub fn read(media: bool) -> Option<Content> {
-    let _clipboard = Clipboard::new_attempts(5).ok()?;
+pub async fn read(media: bool, executor: &gpui::BackgroundExecutor) -> Option<Content> {
+    // The app that notified us may still own the clipboard.
+    for _ in 0..5 {
+        if let Ok(lock) = Clipboard::new_attempts(5) {
+            return read_open(lock, media);
+        }
+        executor.timer(std::time::Duration::from_millis(20)).await;
+    }
+    None
+}
+
+fn read_open(_clipboard: Clipboard, media: bool) -> Option<Content> {
     let exclude = raw::register_format("ExcludeClipboardContentFromMonitorProcessing")?;
     if raw::is_format_avail(exclude.get()) {
         return None;

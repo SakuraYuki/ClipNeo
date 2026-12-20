@@ -1,6 +1,8 @@
+pub mod import;
 use crate::organizer::Change;
 pub mod api;
 pub mod content;
+mod fast;
 pub mod hub;
 
 use crate::Store;
@@ -32,6 +34,7 @@ struct State {
     store: Store,
     cache: PathBuf,
     wake: Notify,
+    fast: std::sync::atomic::AtomicBool,
     status: Mutex<&'static str>,
     changed: AtomicU64,
     revision: AtomicU64,
@@ -67,6 +70,7 @@ impl Client {
             store,
             cache,
             wake: Notify::new(),
+            fast: false.into(),
             status: Mutex::new("正在连接"),
             changed: AtomicU64::new(0),
             revision: AtomicU64::new(revision),
@@ -96,6 +100,9 @@ impl Client {
 
     pub fn status(&self) -> &'static str {
         *self.state.status.lock().unwrap()
+    }
+    pub fn uses_v2(&self) -> bool {
+        self.state.fast.load(SeqCst)
     }
     pub fn changed(&self) -> u64 {
         self.state.changed.load(SeqCst)
@@ -207,7 +214,7 @@ impl Client {
                 let content = if let Some(bytes) = bytes {
                     content::decode(&p, bytes, &state.cache)?
                 } else {
-                    state.api.resolve(&p, &state.cache).await?
+                    state.resolve_content(&p).await?
                 };
                 state.with_format(&p, content, true).await
             }
@@ -298,7 +305,7 @@ impl State {
         }
         let revision = self.revision.load(SeqCst);
         let result = async {
-            let content = self.api.resolve(&p, &self.cache).await?;
+            let content = self.resolve_content(&p).await?;
             self.with_format(&p, content, false).await
         }
         .await;
@@ -308,7 +315,7 @@ impl State {
         }
     }
 
-    async fn send_next(&self, latest: i64, formats: bool) -> Result<bool> {
+    async fn send_next(&self, latest: i64, formats: bool, hub: &mut Hub) -> Result<bool> {
         let item = self.store.lock().unwrap().pending()?;
         let Some(item) = item else { return Ok(false) };
         let Upload {
@@ -316,6 +323,38 @@ impl State {
             bytes,
             rich,
         } = item.upload;
+        if hub.fast {
+            let key = profile.id();
+            let should_publish = || {
+                item.publish
+                    && item.when.timestamp_micros() >= self.local_time.load(SeqCst)
+                    && item.when.timestamp_micros() > latest
+            };
+            let mut c = clipneo_core::Commit::new(
+                profile.clone(),
+                item.when,
+                should_publish(),
+                bytes.as_deref(),
+                rich.as_deref(),
+            );
+            let receipt = if c.direct() {
+                hub.commit(&c).await?
+            } else {
+                self.api.send_blocks(&c, bytes.as_deref()).await?;
+                c.publish = should_publish();
+                self.api.commit(&c).await?
+            };
+            anyhow::ensure!(receipt.record.profile.id() == key, "服务端确认记录不匹配");
+            if receipt.published {
+                self.own.lock().unwrap().insert(key.clone());
+            }
+            let mut db = self.store.lock().unwrap();
+            db.merge(&[receipt.record])?;
+            db.set_format(&key, receipt.rich)?;
+            db.finish(&profile, item.when)?;
+            self.dirty();
+            return Ok(true);
+        }
         let large = bytes.is_some() || rich.is_some();
         let record = self
             .api
@@ -384,6 +423,7 @@ impl State {
         deliver: &impl Fn(Incoming),
     ) -> Result<()> {
         let mut hub = Hub::connect(&self.api).await?;
+        self.fast.store(hub.fast, SeqCst);
         self.status("正在同步");
         let before = Utc::now().timestamp_micros();
         let start = self.api.time().await?;
@@ -429,7 +469,7 @@ impl State {
                 result=&mut pulling,if loading=>{result?;loading=false;sending=true;}
                 _=self.wake.notified()=>{sending=true;}
                 _=std::future::ready(()),if sending=>{
-                    sending=self.send_next(*latest,index.is_some()).await?;
+                    sending=self.send_next(*latest,index.is_some(),&mut hub).await?;
                     if !sending && !loading {self.flush_deferred().await?;}
                 }
             }

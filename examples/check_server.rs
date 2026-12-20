@@ -9,6 +9,7 @@ async fn main() -> anyhow::Result<()> {
     let _hub = Hub::connect(&api)
         .await
         .map_err(|_| anyhow::anyhow!("SignalR connection failed"))?;
+    println!("Protocol v2: {}", _hub.fast);
     let _current = api.current().await?;
     let _time = api.time().await?;
     let mut db = clipneo::history::History::memory()?;

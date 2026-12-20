@@ -19,6 +19,6 @@ export CARGO_TARGET_DIR="$PWD/target/win-release"
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 target=x86_64-pc-windows-gnullvm
 cargo build --release --locked --target "$target" --bin clipneo
-mkdir -p dist/ClipNeo-0.6.6
-cp "$CARGO_TARGET_DIR/$target/release/clipneo.exe" dist/ClipNeo-0.6.6/ClipNeo.exe
-cp src/panel/files/LICENSE dist/ClipNeo-0.6.6/file-icons-LICENSE.txt
+mkdir -p dist/ClipNeo-0.7.0
+cp "$CARGO_TARGET_DIR/$target/release/clipneo.exe" dist/ClipNeo-0.7.0/ClipNeo.exe
+cp src/panel/files/LICENSE dist/ClipNeo-0.7.0/file-icons-LICENSE.txt

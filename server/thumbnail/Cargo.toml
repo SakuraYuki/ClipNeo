@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib","rlib"]
 
 [dependencies]
 image = { version="0.25", default-features=false, features=["png","jpeg","gif","bmp","webp","tiff"] }

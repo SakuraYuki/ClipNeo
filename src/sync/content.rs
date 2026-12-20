@@ -10,60 +10,7 @@ use std::{
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-// Shared representation for SQLite and the authenticated format endpoint.
-// A little-endian HTML byte count, UTF-8 HTML, then the original RTF bytes.
-#[derive(Debug, PartialEq)]
-pub struct RichText(Vec<u8>);
-
-impl RichText {
-    pub fn new(html: &str, rtf: &[u8]) -> Option<Self> {
-        let html = html.trim_end_matches('\0');
-        let html = if html.len() <= MAX_TEXT { html } else { "" };
-        let rtf = if rtf.starts_with(br"{\rtf") && rtf.len() <= MAX_TEXT - html.len() {
-            rtf
-        } else {
-            &[]
-        };
-        if html.is_empty() && rtf.is_empty() {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(4 + html.len() + rtf.len());
-        bytes.extend_from_slice(&(html.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(html.as_bytes());
-        bytes.extend_from_slice(rtf);
-        Some(Self(bytes))
-    }
-
-    pub fn decode(bytes: Vec<u8>) -> Result<Self> {
-        ensure!(
-            (5..=MAX_TEXT + 4).contains(&bytes.len()),
-            "格式数据长度错误"
-        );
-        let value = Self(bytes);
-        let end = value.end();
-        ensure!(
-            end <= value.0.len()
-                && std::str::from_utf8(&value.0[4..end]).is_ok()
-                && (value.rtf().is_empty() || value.rtf().starts_with(br"{\rtf")),
-            "格式数据无效"
-        );
-        Ok(value)
-    }
-
-    fn end(&self) -> usize {
-        4 + u32::from_le_bytes(self.0[..4].try_into().unwrap()) as usize
-    }
-    pub fn html(&self) -> &str {
-        std::str::from_utf8(&self.0[4..self.end()]).unwrap()
-    }
-    pub fn rtf(&self) -> &[u8] {
-        &self.0[self.end()..]
-    }
-    pub fn bytes(&self) -> &[u8] {
-        &self.0
-    }
-}
-
+pub use clipneo_core::RichText;
 pub enum Content {
     Rich(String, RichText),
     Text(String),
@@ -174,7 +121,7 @@ impl Upload {
         let (kind, text, bytes, group) = match content {
             Content::Rich(text, rich) => {
                 let mut upload = Self::new(Content::Text(text))?;
-                upload.rich = Some(rich.0);
+                upload.rich = Some(rich.into_bytes());
                 return Ok(upload);
             }
             Content::Text(text) => {

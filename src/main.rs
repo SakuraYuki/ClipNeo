@@ -65,6 +65,24 @@ fn main() {
     app.on_reopen(move |_| {
         let _ = reopen.try_send(Command::Show);
     });
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|arg| arg == "--import-account") && !demo {
+        app.run(move |cx| {
+            cx.set_activation_policy(ActivationPolicy::Accessory);
+            cx.spawn(async move |cx| {
+                match clipneo::connection::import_account(cx).await {
+                    Ok(()) => println!("ClipNeo account ready"),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        return;
+    }
     app.run(move |cx| {
         panel::init(cx);
         Theme::change(ThemeMode::Light, None, cx);
@@ -99,18 +117,49 @@ fn main() {
                 db.record(sample).expect("无法添加演示数据");
             }
         } else {
-            let poll = tx.clone();
-            cx.spawn(async move |cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(250))
-                        .await;
-                    if poll.try_send(Command::Poll).is_err() {
-                        break;
+            let poll=tx.clone();
+            #[cfg(target_os="windows")]
+            {
+                let sender=tx.clone();
+                std::thread::spawn(move || {
+                    while !sender.is_closed() {
+                        if let Ok(mut listener)=clipboard_win::Monitor::new() {
+                            while let Ok(true)=listener.recv() {
+                                if sender.try_send(Command::Poll).is_err() {return;}
+                            }
+                        }
+                        // Registration failed or the listener shut down. Keep capturing while retrying.
+                        if sender.try_send(Command::Poll).is_err(){return;}
+                        std::thread::sleep(Duration::from_millis(200));
                     }
+                });
+            }
+            cx.spawn(async move |cx| {
+                #[cfg(target_os="macos")]
+                let mut last=platform::revision();
+                #[cfg(target_os="macos")]
+                let mut active_until=std::time::Instant::now();
+                #[cfg(target_os="macos")]
+                let mut heartbeat=std::time::Instant::now();
+                loop {
+                    #[cfg(target_os="macos")]
+                    let ms=if std::time::Instant::now()<active_until {40} else {100};
+                    #[cfg(target_os="windows")]
+                    let ms=15000;
+                    cx.background_executor().timer(Duration::from_millis(ms)).await;
+                    #[cfg(target_os="macos")]
+                    let now=std::time::Instant::now();
+                    #[cfg(target_os="macos")]
+                    {
+                        let revision=platform::revision();
+                        if revision!=last {last=revision;active_until=now+Duration::from_secs(4);}
+                        else if now<heartbeat {continue;}
+                    }
+                    #[cfg(target_os="macos")]
+                    {heartbeat=now+Duration::from_secs(15);}
+                    if poll.try_send(Command::Poll).is_err(){break;}
                 }
-            })
-            .detach();
+            }).detach();
         }
         let store = Store::new(std::sync::Mutex::new(db));
         // Start at the current revision so content copied before launch stays private.
@@ -158,7 +207,7 @@ fn main() {
                     true
                 }else{false};
                 let target=if !demo && shortcut { platform::Target::capture() } else {None};
-                // Refresh on hotkey too, even if the next poll is still 250 ms away.
+                // Refresh on hotkey too, even if a change notification is still pending.
                 if let Command::Remote(incoming)=command{
                     if platform::revision()==incoming.revision && let Some(sync)=&client{
                         if incoming.content.write(){
@@ -174,7 +223,11 @@ fn main() {
                     if now != client.as_ref().map_or(*previous,Client::revision) {
                         *previous = now;
                         let time=client.as_ref().map(|c|c.observe(now));
-                        if let Some(content) = platform::read(client.is_some()) && platform::revision()==now {
+                        #[cfg(target_os="windows")]
+                        let content=platform::read(client.is_some(),cx.background_executor()).await;
+                        #[cfg(target_os="macos")]
+                        let content=platform::read(client.is_some());
+                        if let Some(content) = content && platform::revision()==now {
                             let history = store.clone();
                             let sync=client.clone();
                             let result = cx.background_executor().spawn(async move {

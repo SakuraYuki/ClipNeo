@@ -22,6 +22,8 @@ pub enum Event {
 
 pub struct Hub {
     socket: Socket,
+    pub fast: bool,
+    queued: std::collections::VecDeque<Value>,
     buffer: String,
     last: Instant,
     ping: Instant,
@@ -49,6 +51,8 @@ impl Hub {
                 .await?;
             let mut hub = Self {
                 socket,
+                fast: false,
+                queued: Default::default(),
                 buffer: String::new(),
                 last: Instant::now(),
                 ping: Instant::now(),
@@ -58,6 +62,7 @@ impl Hub {
                 ack.is_object() && ack.get("error").is_none(),
                 "SignalR 握手失败"
             );
+            hub.fast = ack["clipneo"] == 2;
             Ok(hub)
         })
         .await?
@@ -94,9 +99,39 @@ impl Hub {
         }
     }
 
+    pub async fn commit(&mut self, c: &clipneo_core::Commit) -> Result<clipneo_core::Receipt> {
+        ensure!(self.fast && c.direct(), "服务不支持快速提交");
+        // The sender serializes the offline queue. Only one invocation is in flight.
+        timeout(Duration::from_secs(12), async {
+            let msg =
+                serde_json::json!({"type":1,"invocationId":"1","target":"Commit","arguments":[c]});
+            self.socket
+                .send(Message::Text(format!("{msg}\x1e").into()))
+                .await?;
+            loop {
+                let frame = self.frame().await?;
+                match frame["type"].as_u64() {
+                    Some(3) if frame["invocationId"] == "1" => {
+                        return Ok(serde_json::from_value(frame["result"].clone())?);
+                    }
+                    Some(1) => {
+                        ensure!(self.queued.len() < 256, "积压事件过多");
+                        self.queued.push_back(frame);
+                    }
+                    Some(7) => bail!("连接关闭"),
+                    _ => {}
+                }
+            }
+        })
+        .await?
+    }
+
     pub async fn next(&mut self) -> Result<Event> {
         loop {
-            let mut frame = self.frame().await?;
+            let mut frame = match self.queued.pop_front() {
+                Some(f) => f,
+                None => self.frame().await?,
+            };
             match frame["type"].as_u64() {
                 Some(1) => {
                     let payload = frame["arguments"][0].take();

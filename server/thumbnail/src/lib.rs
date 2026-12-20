@@ -1,7 +1,7 @@
 use image::{ImageFormat, ImageReader, Limits};
 use std::io::Cursor;
 
-fn thumbnail(data: &[u8], dest: &mut [u8]) -> image::ImageResult<usize> {
+pub fn thumbnail(data: &[u8], dest: &mut [u8]) -> image::ImageResult<usize> {
     let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(128 * 1024 * 1024);

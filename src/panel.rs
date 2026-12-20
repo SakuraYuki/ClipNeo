@@ -194,6 +194,9 @@ impl Panel {
         )
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
+            if this.prefs.choosing {
+                return;
+            }
             if this.keep_open {
                 #[cfg(target_os = "macos")]
                 {

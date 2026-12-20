@@ -51,10 +51,10 @@ jobs:
             $auth = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($config.UserName):$($config.Password)"))
             foreach ($path in @('', '/formats')) {
               $result = Invoke-WebRequest "$base$path" -Headers @{ Authorization = "Basic $auth" } -SkipHttpErrorCheck
-              if ($result.StatusCode -ne 200) { throw 'Server extension unavailable' }
+              if ($result.StatusCode -ne 200) { throw 'Server endpoint unavailable' }
             }
-            $dll = [Runtime.InteropServices.NativeLibrary]::Load("$PWD\server\app\clipneo_thumbnail.dll")
-            [void][Runtime.InteropServices.NativeLibrary]::GetExport($dll,'clipneo_thumbnail')
+            $missing = Invoke-RestMethod 'http://127.0.0.1:5033/api/v2/missing' -Method Post -ContentType 'application/json' -Body '[]' -Headers @{ Authorization = "Basic $auth" }
+            if ($missing.Count -ne 0) { throw 'Unexpected block response' }
           } finally {
             if (!$proc.HasExited) { taskkill.exe /T /F /PID $proc.Id }
           }

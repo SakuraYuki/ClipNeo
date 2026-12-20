@@ -61,6 +61,32 @@ pub fn check(api: Api) -> Result<(), &'static str> {
     })
 }
 
+/// One-shot migration before uninstalling SyncClipboard. Never replace a saved account.
+#[cfg(target_os = "macos")]
+pub async fn import_account(cx: &mut gpui::AsyncApp) -> Result<(), &'static str> {
+    let read = |cx: &mut gpui::AsyncApp| cx.update(|cx| cx.read_credentials(CREDENTIAL));
+    if read(cx).await.map_err(|_| "系统凭据读取失败")?.is_some() {
+        return Err("已有独立账号，未修改");
+    }
+    let account = Account::load().map_err(|_| "无法读取原版账号")?;
+    let api = Api::new(account.clone()).map_err(|_| "服务器配置无效")?;
+    cx.background_executor()
+        .spawn(async move { check(api) })
+        .await?;
+    let bytes = serde_json::to_vec(&account).map_err(|_| "账号信息无效")?;
+    if !cx
+        .update(|cx| cx.write_credentials_if_not_exists(CREDENTIAL, &account.username, &bytes))
+        .await
+        .map_err(|_| "无法写入系统凭据")?
+    {
+        return Err("账号已存在，未覆盖");
+    }
+    if !matches!(read(cx).await,Ok(Some((_,v))) if v==bytes) {
+        return Err("系统凭据回读失败");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

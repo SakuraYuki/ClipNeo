@@ -1,18 +1,32 @@
-# 部署 ClipNeo 服务端
+# ClipNeo Server 0.7.0 · Windows x64
 
-这个 Windows x64 包基于 [SyncClipboard 3.3.3](https://github.com/Jeric-X/SyncClipboard/tree/v3.3.3)，包含 ClipNeo 扩展、原生缩略图库和 .NET 10 运行时。一个实例供同一用户的多台设备使用。所有连接到这个实例的客户端共享一份剪贴板和历史。
+服务端由 Rust 编写，可独立运行。每个实例使用一个账号，多台设备共享剪贴板、历史和分组。连接原版 SyncClipboard 客户端的设备请先换用 ClipNeo。旧版 ClipNeo 0.6.6 仍可使用兼容接口。
 
-## 第一次启动
+## 首次部署
 
-1. 将服务端 ZIP 完整解压到仅服务账户可读写的目录。请勿将解压目录当作网站的静态文件目录。
-2. 运行根目录的 `Start-ClipNeo-Server.cmd`。启动脚本用 Windows PowerShell 在 `data\appsettings.json` 中创建账号和随机密码，以后启动会沿用这份配置。在文件的 `AppSettings` 中查看账号和密码。改动配置后重启服务。按 Ctrl+C 可以停止前台服务。
-3. 默认只监听 `http://127.0.0.1:5033`。在服务器上运行 `curl.exe -i http://127.0.0.1:5033/api/clipneo/formats`，未带账号时应返回 HTTP 401。加上 `-u clipneo` 并在提示时输入密码，新实例应返回 HTTP 200 和空数组。
-4. 在同一台服务器配置 HTTPS 反向代理，将独立域名的根路径转发到上述端口。启用 WebSocket，保留 Authorization 请求头，允许至少 25 MiB 的请求体。使用两端设备信任的证书，避免把 HTTP 端口直接暴露到公网。
-5. 两台电脑分别打开 ClipNeo 的“设置 → 同步服务器”，填写 HTTPS 地址和同一个账号，点“测试连接”，再保存并重启。两端显示“实时同步”后，可以复制一条测试文字和一张截图，检查历史与分组。
+1. 将 ZIP 解压到仅管理员和运行账号能访问的目录。不要放在网站的静态目录中。
+2. 双击 **Start-ClipNeo-Server.cmd**。启动器会在 data\appsettings.json 生成账号和随机密码。端口默认为 5033。修改配置后需要重启服务。按 Ctrl+C 可停止前台服务。
+3. 在服务器上运行 curl.exe -i http://127.0.0.1:5033/api/clipneo/formats，未登录时应返回 401。加上 -u clipneo 并在提示时输入密码，空实例应返回 200 和空数组。
+4. 程序只监听本机。跨设备访问时使用 HTTPS 反向代理，转发 Authorization 和 WebSocket 升级请求，并允许至少 25 MiB 的请求体。请妥善保护含明文密码的配置以及含历史和附件的 data\clipneo.sqlite3。
+5. 两端打开“设置 → 同步服务器”，填写同一 HTTPS 地址和账号。测试并保存后，连接成功时应显示“同步协议 v2”。
 
-## 数据和升级
+## 从旧版整库切换
 
-- 配置文件包含明文密码。历史、附件、格式和分组都保存在 `data\server`。请限制整个 `data` 目录的访问权限，备份时一并保护。
-- 默认最多保存 1,000 条历史。原版服务的数量和时间限制独立于 ClipNeo 的超长文字清理规则，修改前请先备份。
-- 升级前先停服，备份整个安装目录。在新目录解压新版，把旧的 `data` 整个复制过来再启动。已有 SyncClipboard 服务时，先确认版本并保留原配置、数据路径和启动方式，避免两个实例同时写入一个数据库。
-- 新版启动异常时，停掉新版，使用旧程序和对应的数据备份恢复。恢复旧备份会丢失备份之后的改动。
+先停旧服务，备份整个原目录，保留 data\server 及其所有子目录、分组文件和当前剪贴板文件。解压新版到新目录，先不要启动。打开 PowerShell，进入新目录，按实际位置调整旧路径并执行以下命令。
+
+~~~powershell
+$old = 'D:\backup\old\data'
+$env:CLIPNEO_DB = "$PWD\data\clipneo.sqlite3"
+New-Item -ItemType Directory -Path .\data -ErrorAction Stop
+.\ClipNeo-Server.exe import "$old\server"
+# 确认预览没有缺失、损坏或重复，再整库迁移
+.\ClipNeo-Server.exe migrate "$old\server"
+if ($LASTEXITCODE -ne 0) { throw 'Migration failed' }
+$account = (Get-Content -Raw -Encoding UTF8 "$old\appsettings.json" | ConvertFrom-Json).AppSettings
+@{Port=5033;AppSettings=@{UserName=$account.UserName;Password=$account.Password}} | ConvertTo-Json | Out-File -Encoding utf8 -NoClobber .\data\appsettings.json
+.\Start-ClipNeo-Server.cmd
+~~~
+
+整库迁移要求全新的目标库。它会恢复有效历史、删除标记、分组、清理规则和当前剪贴板。迁移中断时请保留旧库，移走不完整的新目标库及相关 WAL 文件再重试。需要合并到已有库时请用 import 路径 --apply，这不会替换当前剪贴板。
+
+旧服务的总条数和全局保留天数不会沿用。新版按 ClipNeo 的超长文字规则清理。核对历史、收藏、图片和实时连接后再清理旧程序。回滚前先停新服务，保留切换后的新增数据，再恢复原程序和对应的备份。

@@ -37,6 +37,7 @@ enum Tab {
     General,
     Server,
     Cleanup,
+    Import,
 }
 
 #[derive(Default)]
@@ -44,6 +45,8 @@ pub(super) struct Preferences {
     tab: Tab,
     server: Option<Form>,
     candidate: Option<HotKey>,
+    plan: Option<clipneo_core::import::Plan>,
+    pub(super) choosing: bool,
 }
 
 struct Form {
@@ -73,6 +76,9 @@ impl Panel {
         cx.global_mut::<Shortcut>().recording = false;
         self.page_focus.focus(w, cx);
         self.prefs.tab = tab;
+        if tab != Tab::Import {
+            self.prefs.plan = None;
+        }
         self.prefs.candidate = None;
         if tab == Tab::Server && self.prefs.server.is_none() {
             let api = self.client.as_ref().map(Client::api);
@@ -164,6 +170,7 @@ impl Panel {
             ("general", "常规", Tab::General),
             ("server", "同步服务器", Tab::Server),
             ("cleanup", "自动清理", Tab::Cleanup),
+            ("import", "导入", Tab::Import),
         ] {
             tabs = tabs.child(Self::action(
                 id,
@@ -202,6 +209,7 @@ impl Panel {
             Tab::General => self.general(cx),
             Tab::Server => self.server(cx),
             Tab::Cleanup => self.cleanup(cx),
+            Tab::Import => self.import_page(cx),
         };
         let status = self
             .manage
@@ -391,7 +399,11 @@ impl Panel {
     fn cleanup(&self, cx: &mut Context<Self>) -> Div {
         let draft = &self.manage.draft;
         let now = chrono::Utc::now();
-        let n = self.rows.iter().filter(|e| draft.candidate(e, now)).count();
+        let n = self
+            .rows
+            .iter()
+            .filter(|e| crate::organizer::candidate(draft, e, now))
+            .count();
         let mut limits = controls();
         for limit in [5000, 10000, 50000] {
             limits = limits.child(Self::action(
@@ -457,7 +469,11 @@ impl Panel {
         let local = source == Source::Local;
         let busy = self.manage.saving;
         let mut body = div()
-            .child(section("SyncClipboard  ·  仅本机"))
+            .child(section(match self.client.as_ref() {
+                Some(c) if c.uses_v2() => "ClipNeo  ·  同步协议 v2",
+                Some(_) => "SyncClipboard  ·  兼容模式",
+                None => "仅本机",
+            }))
             .child(hint(match source {
                 Source::Local => "演示或本地模式下不连接服务器，也不会修改账号。",
                 Source::Original if self.client.is_some() => {
@@ -610,6 +626,161 @@ impl Panel {
                     }
                     .into(),
                 );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl Panel {
+    fn import_page(&self, cx: &mut Context<Self>) -> Div {
+        let destination = self.client.as_ref().map_or_else(
+            || "仅导入本机文字和富文本。图片和文件需要先连接同步服务器。".to_string(),
+            |c| {
+                format!(
+                    "确认后将上传到 {}，并同步给同一账号的其他设备。",
+                    c.api().base.host_str().unwrap_or_default()
+                )
+            },
+        );
+        let mut body=div().child(section("从其他剪贴板导入"))
+            .child(line("Ditto 或 SyncClipboard",controls().child(Self::action("pick-db","选择数据库…",false,cx,Self::choose_database))))
+            .child(hint("请选择 Ditto.db 或 history.db。请保留原来的附件目录结构，只读扫描时不会上传内容。"))
+            .child(hint(destination))
+            .child(hint("保留原使用时间，重复记录会跳过。导入不会替换当前剪贴板，旧记录仍受自动清理规则影响。"));
+        if let Some(plan) = &self.prefs.plan {
+            body = body
+                .child(section(plan.source()))
+                .child(hint(plan.summary.to_string()));
+            if !plan.rows.is_empty() {
+                body = body.child(controls().mt_3().child(Self::action(
+                    "apply-import",
+                    format!("确认导入 {} 条", plan.rows.len()),
+                    true,
+                    cx,
+                    Self::apply_import,
+                )));
+            }
+        }
+        body
+    }
+    fn choose_database(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.plan = None;
+        self.prefs.choosing = true;
+        self.manage.saving = true;
+        #[cfg(target_os = "macos")]
+        if let Some(p) = platform::native_panel(w) {
+            p.setHidesOnDeactivate(false);
+        }
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("预览导入".into()),
+        });
+        cx.spawn_in(w, async move |weak, cx| {
+            let selected = selection.await;
+            _ = weak.update_in(cx, |s, w, cx| {
+                s.prefs.choosing = false;
+                #[cfg(target_os = "macos")]
+                if let Some(p) = platform::native_panel(w) {
+                    p.setHidesOnDeactivate(!s.keep_open);
+                }
+                s.page_focus.focus(w, cx);
+                s.manage.saving = false;
+                cx.notify();
+                match selected {
+                    Ok(Ok(Some(mut paths))) => {
+                        if let Some(path) = paths.pop() {
+                            s.preview_database(path, cx);
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => s.manage.feedback = Some("无法打开文件选择器".into()),
+                }
+            });
+        })
+        .detach();
+    }
+    fn preview_database(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        let local = self.client.is_none();
+        let known = self
+            .rows
+            .iter()
+            .map(|e| {
+                if local {
+                    clipneo_core::Profile::text(e.text()).id()
+                } else {
+                    e.key.clone()
+                }
+            })
+            .collect();
+        self.manage.saving = true;
+        self.manage.feedback = Some("正在只读扫描历史和附件…".into());
+        let task = cx.background_executor().spawn(async move {
+            let mut plan = clipneo_core::import::Plan::open(&path, known)?;
+            if local {
+                plan.rows.retain(|(_, key)| key.starts_with("Text-"));
+                plan.summary.invalid += plan.summary.ready - plan.rows.len();
+                plan.summary.ready = plan.rows.len();
+            }
+            Ok::<_, anyhow::Error>(plan)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            _ = weak.update(cx, |s, cx| {
+                s.manage.saving = false;
+                s.manage.feedback = Some(match result {
+                    Ok(plan) => {
+                        s.prefs.plan = Some(plan);
+                        "扫描完成，尚未写入".into()
+                    }
+                    Err(e) => {
+                        if e.is::<rusqlite::Error>() || e.is::<std::io::Error>() {
+                            "无法读取数据库，请检查文件和权限".into()
+                        } else {
+                            e.to_string()
+                        }
+                    }
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn apply_import(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .client
+            .as_ref()
+            .is_some_and(|c| c.status() != "实时同步")
+        {
+            self.manage.feedback = Some("请等同步连接恢复后再导入".into());
+            return;
+        }
+        let Some(plan) = self.prefs.plan.take() else {
+            return;
+        };
+        let history = self.history.clone();
+        let client = self.client.clone();
+        self.manage.saving = true;
+        self.manage.feedback = Some("正在导入历史，请勿退出 ClipNeo…".into());
+        let task = cx.background_executor().spawn(async move {
+            let result = crate::sync::import::apply(plan, history.clone(), client);
+            let view = history.lock().unwrap().snapshot();
+            (result, view)
+        });
+        cx.spawn(async move |weak, cx| {
+            let (result, view) = task.await;
+            _ = weak.update(cx, |s, cx| {
+                s.manage.saving = false;
+                if let Ok(view) = view {
+                    s.refresh(view, cx);
+                }
+                s.manage.feedback = Some(match result {
+                    Ok(n) => format!("已导入 {n} 条，当前剪贴板未改变"),
+                    Err(_) => "导入中断，请检查连接和附件。已写入的记录会保留".into(),
+                });
                 cx.notify();
             });
         })

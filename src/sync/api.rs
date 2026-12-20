@@ -11,98 +11,9 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 const TRANSFER_HASH: &str = "X-SyncClipboard-Transfer-Data-Hash";
-pub const MAX_TEXT: usize = 8 * 1024 * 1024;
-pub const MAX_FILE: usize = 20 * 1024 * 1024;
-const INLINE: usize = 10240;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Kind {
-    Text,
-    Image,
-    File,
-    Group,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Profile {
-    #[serde(rename = "type")]
-    pub kind: Kind,
-    pub hash: String,
-    pub text: String,
-    pub size: Option<u64>,
-    pub has_data: bool,
-    pub data_name: Option<String>,
-    pub transfer_data_hash: Option<String>,
-    pub synced_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Record {
-    #[serde(flatten)]
-    pub profile: Profile,
-    pub last_accessed: DateTime<Utc>,
-    pub last_modified: DateTime<Utc>,
-    pub is_deleted: bool,
-    pub starred: bool,
-    pub pinned: bool,
-}
-
-pub fn digest(data: &[u8]) -> String {
-    format!("{:X}", Sha256::digest(data))
-}
-
-impl Profile {
-    pub fn id(&self) -> String {
-        format!("{:?}-{}", self.kind, self.hash.to_ascii_uppercase())
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.hash.len() == 64 && self.hash.bytes().all(|b| b.is_ascii_hexdigit()),
-            "无效的记录标识"
-        );
-        if !self.has_data {
-            ensure!(
-                self.kind == Kind::Text
-                    && digest(self.text.as_bytes()).eq_ignore_ascii_case(&self.hash),
-                "文本校验失败"
-            );
-        }
-        Ok(())
-    }
-
-    pub fn text(text: &str) -> Self {
-        let size = text.encode_utf16().count();
-        let hash = digest(text.as_bytes());
-        let has_data = size > INLINE;
-        let preview = if has_data {
-            let mut n = 0;
-            text.chars()
-                .take_while(|c| {
-                    n += c.len_utf16();
-                    n <= INLINE
-                })
-                .collect()
-        } else {
-            text.to_owned()
-        };
-        Self {
-            kind: Kind::Text,
-            hash: hash.clone(),
-            text: preview,
-            size: Some(size as u64),
-            has_data,
-            data_name: has_data.then(|| format!("Text_{hash}.txt")),
-            transfer_data_hash: has_data.then_some(hash),
-            synced_at: None,
-        }
-    }
-}
+pub use clipneo_core::{Kind, MAX_FILE, MAX_TEXT, Profile, Record, digest};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Account {
@@ -227,7 +138,7 @@ impl Api {
         })
     }
 
-    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    pub(super) fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         self.http
             .request(method, self.base.join(path).expect("固定接口路径"))
             .header(AUTHORIZATION, self.auth.clone())
@@ -485,6 +396,15 @@ impl Api {
         when: DateTime<Utc>,
         republish: bool,
     ) -> Result<Record> {
+        Ok(self.save_history(p, bytes, when, republish).await?.0)
+    }
+    pub(super) async fn save_history(
+        &self,
+        p: &Profile,
+        bytes: Option<Vec<u8>>,
+        when: DateTime<Utc>,
+        republish: bool,
+    ) -> Result<(Record, bool)> {
         // Existing records may be pinned or starred. Never overwrite their metadata with defaults.
         let response = self
             .request(reqwest::Method::GET, &format!("api/history/{}", p.id()))
@@ -497,7 +417,7 @@ impl Api {
                 || old.last_modified > when
                 || (p.has_data && bytes.is_none())
             {
-                return Ok(old);
+                return Ok((old, false));
             }
         }
         let stamp = when.to_rfc3339();
@@ -532,7 +452,7 @@ impl Api {
             !saved.is_deleted && saved.profile.id() == p.id(),
             "服务器未保存记录"
         );
-        Ok(saved)
+        Ok((saved, true))
     }
 
     pub async fn publish(&self, p: &Profile) -> Result<()> {

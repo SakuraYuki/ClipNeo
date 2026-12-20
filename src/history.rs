@@ -442,6 +442,37 @@ impl History {
         Ok(())
     }
 
+    pub fn import_local(&mut self, item: clipneo_core::import::Item) -> anyhow::Result<bool> {
+        anyhow::ensure!(
+            self.1.is_empty() && item.profile.kind == clipneo_core::Kind::Text,
+            "本机仅支持导入文本"
+        );
+        let text = match item.bytes {
+            Some(b) => String::from_utf8(b)?,
+            None => item.profile.text,
+        };
+        let mut groups = self.organizer()?;
+        let tx = self.0.transaction()?;
+        let (full, initials) = search_forms(&text);
+        let added=tx.execute("INSERT INTO history(body,bytes,chars,pinyin,initials,used,migrated,rich,pinned,starred)
+            SELECT ?1,?2,?3,?4,?5,?6,'import',?7,?8,?9 WHERE NOT EXISTS(SELECT 1 FROM history WHERE bytes=?2 AND body=?1)",
+            params![text,text.len() as i64,text.chars().count() as i64,full,initials,item.when.timestamp_micros(),item.rich,item.meta.pinned,item.meta.starred])?;
+        if added > 0
+            && let Some(group) = item.meta.group
+        {
+            if !groups.groups.contains(&group) {
+                groups.groups.push(group.clone());
+            }
+            groups
+                .members
+                .insert(tx.last_insert_rowid().to_string(), group);
+            groups.revision += 1;
+            Self::write_organizer(&tx, &self.1, &groups)?;
+        }
+        tx.commit()?;
+        Ok(added > 0)
+    }
+
     pub fn record(&mut self, text: &str) -> Result<()> {
         self.record_local(text, false)
     }
@@ -493,7 +524,7 @@ impl History {
                 "DELETE FROM history WHERE id IN (
                     SELECT id FROM (
                         SELECT id, row_number() OVER recent AS n, sum(bytes+coalesce(length(rich),0)) OVER recent AS total
-                        FROM history WHERE pinned=0 AND starred=0 WINDOW recent AS (ORDER BY used DESC)
+                        FROM history WHERE pinned=0 AND starred=0 AND migrated IS NOT 'import' WINDOW recent AS (ORDER BY used DESC)
                     ) WHERE n>?1 OR total>?2
                  )",
                 params![MAX_ITEMS as i64, MAX_BYTES as i64],
@@ -602,7 +633,7 @@ impl History {
             .rows
             .iter()
             .filter(|e| Some(e.used) != latest)
-            .filter(|e| view.organizer.candidate(e, now))
+            .filter(|e| crate::organizer::candidate(&view.organizer, e, now))
             .map(|e| (e.key.clone(), e.used))
             .collect::<std::collections::BTreeMap<_, _>>();
         if !items.is_empty() {

@@ -571,3 +571,192 @@ async fn rich_text_workers() -> Result<()> {
     assert!(!api.formats().await?.unwrap().contains(&row.key));
     Ok(())
 }
+
+#[tokio::test]
+async fn fast_commit_waits_for_ack_and_keeps_interleaved_events() -> Result<()> {
+    use clipneo_core::{Commit, Receipt, Record};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let api = Api::new(serde_json::from_value(
+        serde_json::json!({"RemoteURL":format!("http://{}",listener.local_addr()?),"UserName":"test","Password":"test"}),
+    )?)?;
+    let peer = tokio::spawn(async move {
+        let mut ws = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        ws.next().await.unwrap().unwrap();
+        ws.send(Message::Text("{\"clipneo\":2}\x1e".into()))
+            .await
+            .unwrap();
+        let request = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let v: serde_json::Value = serde_json::from_str(request.trim_end_matches('\x1e')).unwrap();
+        let c: Commit = serde_json::from_value(v["arguments"][0].clone()).unwrap();
+        assert_eq!(v["target"], "Commit");
+        let now = Utc::now();
+        let receipt = Receipt {
+            record: Record {
+                profile: c.profile,
+                last_accessed: now,
+                last_modified: now,
+                is_deleted: false,
+                pinned: false,
+                starred: false,
+            },
+            rich: false,
+            published: true,
+            inserted: true,
+        };
+        let event = serde_json::json!({"type":1,"target":"RemoteHistoryChanged","arguments":[receipt.record]});
+        let ack = serde_json::json!({"type":3,"invocationId":"1","result":receipt});
+        ws.send(Message::Text(format!("{event}\x1e{ack}\x1e").into()))
+            .await
+            .unwrap();
+    });
+    let mut hub = Hub::connect(&api).await?;
+    let c = Commit::new(Profile::text("新协议"), Utc::now(), true, None, None);
+    assert!(hub.commit(&c).await?.published);
+    assert!(matches!(hub.next().await?, Event::History(r) if r.profile.text=="新协议"));
+    peer.await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated loopback server"]
+async fn migration_and_chunked_workers() -> Result<()> {
+    use clipneo::{
+        Store,
+        history::History,
+        sync::{Client, import::apply},
+    };
+    use clipneo_core::{BLOCK, import::Plan};
+    use std::sync::Mutex;
+    let api = client()?;
+    let native = Hub::connect(&api).await?.fast;
+    if std::env::var_os("CLIPNEO_TEST_NATIVE").is_some() {
+        ensure!(native, "expected v2");
+    }
+    let previous = api.current().await?.id();
+    let first = Store::new(Mutex::new(History::memory()?));
+    let second = Store::new(Mutex::new(History::memory()?));
+    let (at, ar) = async_channel::unbounded();
+    let (bt, br) = async_channel::unbounded();
+    let a = Client::start(client()?, first.clone(), 1, move |c| {
+        let _ = at.try_send(c);
+    })?;
+    let b = Client::start(client()?, second.clone(), 2, move |c| {
+        let _ = bt.try_send(c);
+    })?;
+    until(|| a.status() == "实时同步" && b.status() == "实时同步").await?;
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("Ditto.db");
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch(
+        "CREATE TABLE Main(lID,bIsGroup,lDate,lParentID,mText,lDontAutoDelete);
+        CREATE TABLE Data(lParentID,strClipBoardFormat,ooData);
+        INSERT INTO Main VALUES(1,1,100,0,'导入测试',0),(2,0,1700000000,1,'样例',1);
+        INSERT INTO Data VALUES(2,'HTML Format',CAST('<b>test</b>' AS BLOB));",
+    )?;
+    let stamp = Utc::now().timestamp_micros();
+    let text = format!("import-{stamp}");
+    db.execute("INSERT INTO Data VALUES(2,'CF_TEXT',?)", [text.as_bytes()])?;
+    drop(db);
+    let key = Profile::text(&text).id();
+    let copy = a.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        for n in [1, 0] {
+            assert_eq!(
+                apply(
+                    Plan::open(&path, Default::default())?,
+                    first.clone(),
+                    Some(copy.clone())
+                )?,
+                n
+            );
+        }
+        Ok(())
+    })
+    .await??;
+    until(|| {
+        let view = second.lock().unwrap().snapshot().unwrap();
+        view.organizer.members.contains_key(&key)
+            && view
+                .rows
+                .iter()
+                .any(|r| r.key == key && r.rich && r.starred && r.used == 1700000000000000)
+    })
+    .await?;
+    assert_eq!(api.current().await?.id(), previous);
+    assert!(ar.is_empty() && br.is_empty());
+    if !native {
+        return Ok(());
+    }
+    for (sender, receiver, rev) in [(&a, &br, 3), (&b, &ar, 4)] {
+        let path = tmp.path().join(format!("{stamp}-{rev}.bin"));
+        let mut data = vec![9; BLOCK * 3];
+        data.push(rev as u8);
+        fs::write(&path, &data)?;
+        let time = sender.observe(rev);
+        sender.submit(Upload::new(Content::Files(vec![path]))?, time)?;
+        let incoming = timeout(Duration::from_secs(5), receiver.recv()).await??;
+        let Content::Files(paths) = incoming.content else {
+            anyhow::bail!("expected file")
+        };
+        assert_eq!(fs::read(&paths[0])?, data);
+        let hashes: Vec<_> = data.chunks(BLOCK).map(clipneo_core::digest).collect();
+        let missing: Vec<String> = reqwest::Client::new()
+            .post("http://127.0.0.1:15873/api/v2/missing")
+            .basic_auth("neon-test", Some("isolated-test"))
+            .json(&hashes)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert!(missing.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "local two-client latency sample"]
+async fn short_text_latency() -> Result<()> {
+    use clipneo::{Store, history::History, sync::Client};
+    use std::{sync::Mutex, time::Instant};
+    let (tx, rx) = async_channel::unbounded();
+    let a = Client::start(
+        client()?,
+        Store::new(Mutex::new(History::memory()?)),
+        0,
+        |_| {},
+    )?;
+    let b = Client::start(
+        client()?,
+        Store::new(Mutex::new(History::memory()?)),
+        0,
+        move |c| {
+            let _ = tx.try_send(c);
+        },
+    )?;
+    until(|| a.status() == "实时同步" && b.status() == "实时同步").await?;
+    let mut timings = Vec::new();
+    let id = Utc::now().timestamp_micros();
+    for i in 1..=35 {
+        let text = format!("ClipNeo sample {id}-{i}");
+        let upload = Upload::new(Content::Text(text.clone()))?;
+        let start = Instant::now();
+        a.submit(upload, a.observe(i))?;
+        let incoming = timeout(Duration::from_secs(5), rx.recv()).await??;
+        let elapsed = start.elapsed().as_micros();
+        ensure!(
+            matches!(incoming.content,Content::Text(t) if t==text),
+            "unexpected copy"
+        );
+        if i > 5 {
+            timings.push(elapsed);
+        }
+    }
+    timings.sort();
+    eprintln!("30 samples: p50 {} us, p95 {} us", timings[14], timings[28]);
+    Ok(())
+}

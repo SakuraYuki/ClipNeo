@@ -18,9 +18,17 @@ ClipNeo 是一款用 Rust 和 GPUI 开发的剪贴板工具。你可以在 Mac �
 | macOS 客户端 | Apple 芯片 | 解压后将 `ClipNeo.app` 移入“应用程序”，需要自动粘贴时授予辅助功能权限 |
 | 自托管服务端 | Windows x64 | 解压后运行 `Start-ClipNeo-Server.cmd`，详见[部署说明](packaging/server/README.md) |
 
-macOS 下载包使用本地自签名证书，未经 Apple 公证。Windows 可执行文件未做代码签名。首次打开时系统可能提示无法验证开发者。
+macOS 公开下载包采用 ad hoc 签名，未经 Apple 公证。Windows 可执行文件未做代码签名。首次打开时系统可能提示无法验证开发者。
 
-只在一台电脑上记录文字时可以不配置服务器。要在设备之间同步，可连接 [SyncClipboard 3.3.3](https://github.com/Jeric-X/SyncClipboard/tree/v3.3.3)。完整的富文本同步、分组、批量清理和缩略图需要本项目的服务端扩展。原版客户端仍能读取纯文字。
+从 0.7.0 起，可以自行编译[独立的 Rust 服务端](server/native/README.md)，支持新同步协议和旧服务器数据迁移。连接旧服务时，客户端自动沿用原协议。
+
+只在一台电脑上记录文字时可以不配置服务器。要在设备之间同步，可连接 [SyncClipboard 3.3.3](https://github.com/Jeric-X/SyncClipboard/tree/v3.3.3)。建议两端都使用 ClipNeo 0.7.0 和配套的 Rust 服务端。打开“设置 → 同步服务器”可以查看当前是否已连接 v2。旧版 ClipNeo 0.6.6 仍可连接新服务，使用旧协议同步。
+
+## 从旧服务升级
+
+整库切换请先停服、完整备份，再按[升级说明](packaging/server/README.md)执行 `migrate`。它会保留当前剪贴板和删除标记。只想把历史合并到已有账号时，请用设置里的“导入”。原服务的全局条数上限和保留天数不会沿用，新版按 ClipNeo 里设置的超长文字规则清理。
+
+卸载 SyncClipboard 前，请在 ClipNeo 设置中保存独立账号。在 Mac 上也可以先退出 ClipNeo，运行 `/Applications/ClipNeo.app/Contents/MacOS/ClipNeo --import-account`。程序会先测试连接，再将原账号保存到登录钥匙串，已有独立账号时不会覆盖。
 
 ## 从 ClipNeon 升级
 
@@ -29,7 +37,7 @@ macOS 下载包使用本地自签名证书，未经 Apple 公证。Windows 可�
 ## 第一次连接
 
 1. 可以直接在 ClipNeo 里填写账号。如果已有原版 SyncClipboard 配置，请确认选中官方服务器账号，上传、下载、四种内容类型和历史同步均已开启。服务器需要支持 HTTPS 和 WebSocket。ClipNeo 直连服务器并检查证书。
-2. 在准备使用 ClipNeo 的电脑上退出旧版 ClipNeo 和原版 SyncClipboard，保留配置文件。另一台电脑可以继续用原版。两个客户端同时监听同一台电脑，可能会重复上传。
+2. 在准备使用 ClipNeo 的电脑上退出旧版 ClipNeo 和原版 SyncClipboard，保留配置文件。切换到 Rust 服务前，请把另一台电脑也换成 ClipNeo。两个客户端同时监听同一台电脑，可能会重复上传。
 3. 打开 ClipNeo。没有原版配置时，请先在“设置 → 同步服务器”中输入 HTTPS 地址、用户名和密码，点“保存并重启 ClipNeo”。面板会显示“正在同步”，等它变为“实时同步”即可。第一次启动保留当前系统剪贴板，自动把 0.2 的本地文字合并到服务器历史。旧版只有先后顺序，导入时按这个顺序生成时间。相同内容只保留一条，已收藏的记录会保留收藏状态。导入不会把旧内容设成另一台机器的当前剪贴板。
 4. 在一台电脑复制一段文字，在另一台直接粘贴。再反向复制一张图片或一个文件夹，检查两端历史列表。跨设备传送文件和文件夹时，只会复制内容，源文件保持不变。
 
@@ -58,6 +66,12 @@ macOS 下载包使用本地自签名证书，未经 Apple 公证。Windows 可�
 - 在列表或图片预览里点垃圾桶会直接删除单条记录。列表搜索框为空时，按 Delete 或在 Mac 上按 ⌘⌫ 也会直接删除选中的记录。通过“多选”批量删除时，即使只勾选一条也要确认。正在上传的内容需要等上传完成，置顶或收藏的内容需要先解除保护。
 - 单条删除服务器当前剪贴板时，本机先从历史中隐藏，原图或文件仍可粘贴。等服务器剪贴板换成其他内容，发起删除的这台设备会在联网运行时完成同步删除。等待期间重新复制同一条、置顶或修改该记录会取消待删除操作。批量删除仍跳过当前内容。
 
+## 从 Ditto 或 SyncClipboard 导入
+
+从 0.7.0 起，打开“设置 → 导入 → 选择数据库”，选择 Ditto 的 SQLite 数据库或 SyncClipboard 的 `data/history.db`。建议先退出源程序，复制整个数据目录，保留 `file/history/` 下的附件。扫描只读，先查看重复、缺失和不支持的条数，再确认是否导入。导入会保留原使用时间，跳过已有记录，不改变当前剪贴板。
+
+已连接服务器时，确认后记录会上传到当前账号。仅本机模式可导入文字和富文本。Ditto 支持 Unicode 文字、UTF-8 文字、HTML、RTF、PNG 和 DIB 图片，只有外部文件路径的记录会跳过。SyncClipboard 可恢复有完整附件的长文字、图片、文件和文件夹。没有保存在库中或附件目录里的内容无法恢复。导入的历史也适用现有清理规则。
+
 ## 分组与清理
 
 - 点击“新建组”，输入名称后按回车。点击组名筛选，选中组后可改名或解散。解散不会立即删除历史，记录回到“未分组”后会重新参与自动清理。
@@ -70,22 +84,22 @@ macOS 下载包使用本地自签名证书，未经 Apple 公证。Windows 可�
 
 - SQLite 明文保存历史、拼音、服务器地址、用户名和待上传内容。Mac 数据库位于 `~/Library/Application Support/ClipNeo/history.sqlite3`，Windows 位于 `%LOCALAPPDATA%\ClipNeo\history.sqlite3`。无法打开时，应用会提示本次只使用内存数据库。同步历史按服务器和账号区分，本机旧版 100 条、合计 8 MiB 的限制只用于纯本地记录。
 - 从 0.6.6 起，两端在复制时同时读取纯文字和应用提供的 HTML、RTF。粘贴时由目标应用选择支持的格式。旧版只收到正文，原来只保存了正文的历史无法还原格式。相同正文在新版上重新复制会更新格式。格式数据总上限为 8 MiB，超出时优先保留能放下的 HTML，再考虑 RTF。两者都放不下时只保留正文。
-- 新版服务器在数据目录的 `history/clipneo-rich` 下以明文存放格式，删除记录时一并删除。连接时获取带格式的记录标识，收到实时剪贴板或选中该条历史时才取格式。已上传的富文本历史需要联网读取格式。本机模式和待上传队列将格式保存在 SQLite 中。
+- Rust 服务器在 SQLite 中以明文存放格式，删除记录时一并删除。连接时获取带格式的记录标识，收到实时剪贴板或选中该条历史时才取格式。已上传的富文本历史需要联网读取格式。本机模式和待上传队列将格式保存在 SQLite 中。
 - 文字上限为 UTF-8 编码后 8 MiB。超过 10,240 个 UTF-16 代码单元的文字按服务器协议保存预览，搜索只覆盖预览，选中后读取正文。图片采用 PNG 上传。图片、文件或文件组每次最多 20 MiB，文件夹包含在文件组内，跳过含符号链接、文件名不兼容或超过 10,000 项的文件组。
 - 服务器按需为可见的图片记录生成最长 288 × 160 像素的 PNG，客户端只把最近 256 张缩略图明文缓存在本机 SQLite 中，按账号隔离，收到删除记录后同步移除。已上传的图片从服务器加载大图，预览按比例缩放到 1440 × 960 以内。实际复制仍使用原图。首次读取图片尺寸时，客户端另行请求原图开头的 8 KiB 并缓存尺寸。无法解析时只显示使用时间。没有缩略图时也可以按空格预览图片。
 - 打开面板时不会下载全部附件。远端文件成为当前剪贴板或被选用时才会下载，校验后保存在 Mac 的 `~/Library/Caches/ClipNeo/files` 或 Windows 的 `%LOCALAPPDATA%\ClipNeo\files`。文件路径需一直有效才能粘贴，目前不会自动清理，确认无需再次粘贴后可清理该目录。
-- 每 250 毫秒检查本机剪贴板，极短时间内连续复制可能漏掉中间内容。程序跳过系统标记的敏感内容，无法识别未标记的密码。复制文件夹会包含里面的隐藏文件。
+- Windows 通过系统事件监听剪贴板，macOS 空闲时每 100 毫秒检查一次，检测到变化后 4 秒内每 40 毫秒检查一次，极短时间内连续复制可能漏掉中间内容。程序跳过系统标记的敏感内容，无法识别未标记的密码。复制文件夹会包含里面的隐藏文件。
 - `--demo` 仅使用内存样例，关闭同步和系统剪贴板读写。
 
 ## 构建与验证
 
-项目使用 rustup 和 Rust 1.100.1。Mac 安装 Xcode 命令行工具后运行 `./packaging/macos.sh`，应用在 `target/macos.noindex` 临时打包，签名并压缩后会自动清除临时目录。发布包为 `dist/ClipNeo-0.6.6/ClipNeo-0.6.6-macOS-arm64.zip`（Apple 芯片）。更新时先退出 ClipNeo，再将解压出的应用移入“应用程序”并替换旧版。请保留 ZIP 作为备份，避免把多个解压后的应用留在聚焦能搜索到的目录。签名优先使用环境变量 `CLIPNEO_SIGN_IDENTITY`，其次读取本机 `packaging/.signing-identity` 中的证书指纹。两者都未配置时使用临时签名。请保留登录钥匙串中的签名证书和私钥，更新时使用相同证书及应用标识。源码包不包含本机签名配置或私钥。
+项目使用 rustup 和 Rust 1.100.1。Mac 安装 Xcode 命令行工具后运行 `./packaging/macos.sh`，应用在 `target/macos.noindex` 临时打包，签名并压缩后会自动清除临时目录。发布包为 `dist/ClipNeo-0.7.0/ClipNeo-0.7.0-macOS-arm64.zip`（Apple 芯片）。更新时先退出 ClipNeo，再将解压出的应用移入“应用程序”并替换旧版。请保留 ZIP 作为备份，避免把多个解压后的应用留在聚焦能搜索到的目录。签名优先使用环境变量 `CLIPNEO_SIGN_IDENTITY`，其次读取本机 `packaging/.signing-identity` 中的证书指纹。两者都未配置时使用临时签名。请保留登录钥匙串中的签名证书和私钥，更新时使用相同证书及应用标识。源码包不包含本机签名配置或私钥。
 
 Windows x64 便携版可直接运行 `ClipNeo.exe`。先退出同一台电脑上的原版 SyncClipboard，并保留账号配置。如果使用便携版配置，可在 PowerShell 中设置 `$env:CLIPNEO_CONFIG` 指向原版的 `SyncClipboard.json`，再从同一窗口运行 `.\ClipNeo.exe`。
 
 在 Mac 上交叉构建 Windows 版时，安装 Rust 目标 `x86_64-pc-windows-gnullvm`，将 LLVM-MinGW 的 bin 目录加入 PATH。将 `GPUI_SHADERS_DIR` 设置为同版 GPUI 在 Windows 构建生成的 16 个 .cso 文件所在的绝对目录，运行 `./packaging/windows-cross.sh`。构建脚本会把预编译的 Direct3D 着色器和图标、版本信息一并嵌入可执行文件。
 
-Windows x64 安装 Rust MSVC 工具链、Visual Studio 的“使用 C++ 的桌面开发”和含 fxc.exe 的 Windows SDK 后，运行 `packaging\windows.cmd`。产物位于 `dist\ClipNeo-0.6.6\ClipNeo.exe`。若 GPUI 找不到着色器编译器，可将 `GPUI_FXC_PATH` 指向 SDK 中的 fxc.exe。
+Windows x64 安装 Rust MSVC 工具链、Visual Studio 的“使用 C++ 的桌面开发”和含 fxc.exe 的 Windows SDK 后，运行 `packaging\windows.cmd`。产物位于 `dist\ClipNeo-0.7.0\ClipNeo.exe`。若 GPUI 找不到着色器编译器，可将 `GPUI_FXC_PATH` 指向 SDK 中的 fxc.exe。
 
 ```sh
 cargo test --release --locked
@@ -93,10 +107,8 @@ cargo run --release --locked --example check_panel
 cargo run --release --locked --example check_server
 ```
 
-运行时加 `--background` 可在启动时不打开面板。面板测试只在测试窗口内模拟操作。加上 `-- --pin` 可检查面板置顶、连续单击和关闭。加上 `-- --scroll` 可用 979 条示例记录检查历史列表和搜索结果能否滚到底。Mac 下可另用 `cargo run --release --locked --example check_panel -- --focus`，保持另一个应用在前台，核对面板打开、选择和回车时原应用仍然激活。这项检查不会发送系统粘贴按键。服务器检查使用原版账号，只读查询服务器和内存导入，不输出剪贴板内容。双客户端写入测试默认跳过，需另行启动带有下述扩展的隔离版 SyncClipboard 3.3.3，监听 `http://127.0.0.1:15873`，测试账号为 `neon-test`，密码为 `isolated-test`，然后运行 `cargo test --release --locked --test server -- --ignored --test-threads=1`。请勿把该端口转发到实际使用的服务器。
+运行时加 `--background` 可在启动时不打开面板。面板测试只在测试窗口内模拟操作。加上 `-- --pin` 可检查面板置顶、连续单击和关闭。加上 `-- --scroll` 可用 979 条示例记录检查历史列表和搜索结果能否滚到底。Mac 下可另用 `cargo run --release --locked --example check_panel -- --focus`，保持另一个应用在前台，核对面板打开、选择和回车时原应用仍然激活。这项检查不会发送系统粘贴按键。服务器检查使用原版账号，只读查询服务器和内存导入，不输出剪贴板内容。双客户端写入测试默认跳过，请按[隔离测试说明](server/native/README.md)在本机独立的测试库上运行。
 
-## 服务器扩展
+## 服务端
 
-扩展基于 SyncClipboard 3.3.3 的原始提交 `e14d61e2507c4d7963a60274c56fa2caf0ed667f`。在有 .NET 10 SDK、Rust、Python 3 和 Git 的构建机运行 `./server/build.sh /path/to/SyncClipboard`，脚本在 `target/sc4` 里构建，不改动原仓库。在 `target/sc4/local-server` 中取出 `SyncClipboard.Server.Core.dll` 和服务器对应平台的原生缩略图库。Windows x64 需要同目录下的 `clipneo_thumbnail.dll`，可在 Windows 上用 `cargo build --locked --release -p clipneo_thumbnail --target x86_64-pc-windows-msvc` 生成。仅限匹配版本使用，更新上游服务时应重新适配、测试并备份。
-
-扩展沿用原版认证、历史库和 SignalR，新增 `api/clipneo` 接口。分组与规则保存在服务器数据根目录的 `clipneo.json`，其中只包含组名、记录标识、版本号和清理规则。新部署默认不启用清理。停服后备份原 DLL 与完整的 server 数据目录，再替换 DLL 并恢复服务。恢复旧 DLL 能停用扩展，已删除的记录和附件需要从备份单独恢复。
+运行 `cargo build --release --locked -p clipneo-server` 编译独立服务端。新服务使用 Rust、Axum 和 SQLite，不需要安装 .NET。部署方式和数据迁移见[服务端文档](server/native/README.md)。仓库中的旧版扩展只用于维护仍在运行的 SyncClipboard 3.3.3 实例，当前发布包不包含该扩展。
