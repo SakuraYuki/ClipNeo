@@ -1,0 +1,16 @@
+/target/
+.DS_Store
+/dist/
+
+/packaging/.signing-identity
+/AGENTS.md
+.env
+.env.*
+*.sqlite3*
+*.p12
+*.pfx
+*.key
+*.pem
+appsettings.json
+SyncClipboard.json
+clipneo.json

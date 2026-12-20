@@ -1,0 +1,11 @@
+[package]
+name = "clipneo_thumbnail"
+version = "0.5.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+image = { version="0.25", default-features=false, features=["png","jpeg","gif","bmp","webp","tiff"] }

@@ -1,0 +1,573 @@
+// This target never reads a real account or the system clipboard.
+use anyhow::{Result, ensure};
+use chrono::Utc;
+use clipneo::sync::{
+    api::{Api, Profile},
+    content::{Content, Upload},
+    hub::{Event, Hub},
+};
+use std::{fs, time::Duration};
+use tokio::time::timeout;
+
+fn client() -> Result<Api> {
+    Api::new(serde_json::from_value(serde_json::json!({
+        "RemoteURL":"http://127.0.0.1:15873","UserName":"neon-test","Password":"isolated-test"
+    }))?)
+}
+
+async fn all_records(api: &Api) -> Result<Vec<clipneo::sync::api::Record>> {
+    let mut records = Vec::new();
+    for page in 1.. {
+        let batch = api.page(page, None).await?;
+        if batch.is_empty() {
+            break;
+        }
+        records.extend(batch);
+    }
+    Ok(records)
+}
+
+async fn transfer(
+    sender: &Api,
+    receiver: &Api,
+    hub: &mut Hub,
+    content: Content,
+) -> Result<Content> {
+    let Upload { profile, bytes, .. } = Upload::new(content)?;
+    eprintln!("checking {:?}", profile.kind);
+    sender
+        .ensure_history(&profile, bytes, Utc::now(), true)
+        .await?;
+    sender.publish(&profile).await?;
+    let current: Profile = timeout(Duration::from_secs(5), async {
+        let mut history = false;
+        loop {
+            match hub.next().await? {
+                Event::History(r) if r.profile.id() == profile.id() => history = true,
+                Event::Current(p) if p.id() == profile.id() => {
+                    ensure!(history, "missing history update");
+                    return Ok::<_, anyhow::Error>(p);
+                }
+                _ => {}
+            }
+        }
+    })
+    .await??;
+    ensure!(current.synced_at.is_some());
+    ensure!(receiver.current().await?.id() == profile.id());
+    let record = all_records(receiver)
+        .await?
+        .into_iter()
+        .find(|r| r.profile.id() == profile.id())
+        .unwrap();
+    ensure!(!record.is_deleted);
+    let cache = tempfile::tempdir()?;
+    let value = receiver.resolve(&record.profile, cache.path()).await?;
+    if let Content::Files(paths) = &value {
+        if paths.len() == 1 {
+            assert_eq!(fs::read(&paths[0])?, b"binary\0");
+        } else {
+            assert_eq!(paths.len(), 2);
+            assert_eq!(
+                fs::read(paths[0].parent().unwrap().join("目录/子文件.txt"))?,
+                b"ok"
+            );
+        }
+    }
+    Ok(value)
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable SyncClipboard 3.3.3 on 127.0.0.1:15873"]
+async fn bidirectional() -> Result<()> {
+    let (a, b) = (client()?, client()?);
+    let (mut x, mut y) = (Hub::connect(&a).await?, Hub::connect(&b).await?);
+    let stamp = Utc::now().timestamp_micros().to_string();
+    for (sender, receiver, hub, text) in [
+        (&a, &b, &mut y, format!("采购单\r\n{stamp}")),
+        (
+            &b,
+            &a,
+            &mut x,
+            format!("{}{}", "🌱中文".repeat(4096), stamp),
+        ),
+    ] {
+        assert!(
+            matches!(transfer(sender,receiver,hub,Content::Text(text.clone())).await?,Content::Text(t) if t==text)
+        );
+    }
+    let pixels = [255, 100, 25, 255].repeat(800 * 400);
+    let img = arboard::ImageData {
+        width: 800,
+        height: 400,
+        bytes: pixels.clone().into(),
+    };
+    assert!(
+        matches!(transfer(&a,&b,&mut y,Content::Image(img)).await?,Content::Image(i) if i.bytes==pixels)
+    );
+    let p = b.current().await?;
+    let thumb = image::load_from_memory(&b.thumbnail(&p).await?)?.into_rgba8();
+    assert_eq!(thumb.dimensions(), (288, 144));
+    assert_eq!(b.image_dimensions(&p).await?, (800, 400));
+    assert_eq!(thumb.get_pixel(0, 0).0, [255, 100, 25, 255]);
+    let tmp = tempfile::tempdir()?;
+    let file = tmp.path().join("文档.bin");
+    fs::write(&file, b"binary\0")?;
+    transfer(&b, &a, &mut x, Content::Files(vec![file.clone()])).await?;
+    let dir = tmp.path().join("目录");
+    fs::create_dir(&dir)?;
+    fs::write(dir.join("子文件.txt"), "ok")?;
+    transfer(&a, &b, &mut y, Content::Files(vec![dir, file])).await?;
+    Ok(())
+}
+
+async fn until(mut check: impl FnMut() -> bool) -> Result<()> {
+    timeout(Duration::from_secs(8), async {
+        while !check() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable SyncClipboard 3.3.3 on 127.0.0.1:15873, run serially"]
+async fn workers() -> Result<()> {
+    use clipneo::{Store, history::History, sync::Client};
+    use std::sync::Mutex;
+    let primary = client()?;
+    let first = Store::new(Mutex::new(History::memory()?));
+    let second = Store::new(Mutex::new(History::memory()?));
+    let stamp = Utc::now().timestamp_micros();
+    let legacy = format!("旧采购单{stamp}");
+    let offline = format!("断线复制{stamp}");
+    first.lock().unwrap().record(&legacy)?;
+    {
+        let mut db = second.lock().unwrap();
+        db.bind(&primary.scope)?;
+        db.enqueue(
+            &Upload::new(Content::Text(offline.clone()))?,
+            Utc::now() - chrono::Duration::hours(1),
+        )?;
+    }
+    let current = Upload::new(Content::Text(format!("另一台电脑刚复制{stamp}")))?;
+    primary
+        .ensure_history(&current.profile, None, Utc::now(), true)
+        .await?;
+    primary.publish(&current.profile).await?;
+    let (at, ar) = async_channel::unbounded();
+    let (bt, br) = async_channel::unbounded();
+    let a = Client::start(client()?, first.clone(), 1, move |c| {
+        at.try_send(c).unwrap()
+    })?;
+    let b = Client::start(client()?, second.clone(), 2, move |c| {
+        bt.try_send(c).unwrap()
+    })?;
+    until(|| a.status() == "实时同步" && b.status() == "实时同步").await?;
+    let contains = |store: &Store, text: &str| {
+        store
+            .lock()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .rows
+            .iter()
+            .any(|r| r.text() == text)
+    };
+    until(|| contains(&second, &legacy) && contains(&first, &offline)).await?;
+    assert_eq!(primary.current().await?.id(), current.profile.id());
+    assert!(ar.is_empty() && br.is_empty());
+    for (sender, receiver, rev) in [(&a, &br, 3), (&b, &ar, 4)] {
+        let text = format!("双向{stamp}-{rev}");
+        let when = sender.observe(rev);
+        sender.submit(Upload::new(Content::Text(text.clone()))?, when)?;
+        let incoming = timeout(Duration::from_secs(5), receiver.recv()).await??;
+        assert!(matches!(incoming.content,Content::Text(t) if t==text));
+        until(|| contains(&first, &text) && contains(&second, &text)).await?;
+    }
+    // Pin on the first device. Delete is protected until the second device unpins.
+    use clipneo::organizer::{Change, Mark, Selection};
+    let key = Profile::text(&offline).id();
+    let pinned = |store: &Store| {
+        store
+            .lock()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .rows
+            .iter()
+            .find(|r| r.key == key)
+            .map(|r| r.pinned)
+    };
+    let delete = |store: &Store| {
+        let view = store.lock().unwrap().snapshot().unwrap();
+        let row = view.rows.iter().find(|r| r.key == key).unwrap();
+        Change::Delete(Selection {
+            revision: view.organizer.revision,
+            items: [(key.clone(), row.modified.unwrap())].into(),
+        })
+    };
+    a.change(Change::Mark {
+        key: key.clone(),
+        mark: Mark::Pin(true),
+    })
+    .await??;
+    until(|| pinned(&first) == Some(true) && pinned(&second) == Some(true)).await?;
+    for store in [&first, &second] {
+        let view = store.lock().unwrap().snapshot()?;
+        let pos = view.rows.iter().position(|r| r.key == key).unwrap();
+        assert!(view.rows[..pos].iter().all(|r| r.pinned));
+    }
+    assert_eq!(a.change(delete(&first)).await??, Some(0));
+    let flags = |store: &Store| {
+        store
+            .lock()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .rows
+            .iter()
+            .find(|r| r.key == key)
+            .map(|r| (r.pinned, r.starred, r.used))
+    };
+    let used = flags(&first).unwrap().2;
+    let star = |value| Change::Mark {
+        key: key.clone(),
+        mark: Mark::Star(value),
+    };
+    a.change(star(true)).await??;
+    until(|| {
+        flags(&first) == Some((true, true, used)) && flags(&second) == Some((true, true, used))
+    })
+    .await?;
+    b.change(Change::Mark {
+        key: key.clone(),
+        mark: Mark::Pin(false),
+    })
+    .await??;
+    until(|| pinned(&first) == Some(false) && pinned(&second) == Some(false)).await?;
+    assert_eq!(flags(&first), Some((false, true, used)));
+    assert_eq!(a.change(delete(&first)).await??, Some(0));
+    b.change(star(false)).await??;
+    until(|| {
+        flags(&first) == Some((false, false, used)) && flags(&second) == Some((false, false, used))
+    })
+    .await?;
+    assert_eq!(a.change(delete(&first)).await??, Some(1));
+    until(|| !contains(&first, &offline) && !contains(&second, &offline)).await?;
+    assert!(ar.is_empty() && br.is_empty());
+
+    // Let one device miss a history update, then reopen its saved checkpoint.
+    drop(b);
+    until(|| br.is_closed()).await?;
+    let gap = format!("重新连接{stamp}");
+    let when = a.observe(5);
+    a.submit(Upload::new(Content::Text(gap.clone()))?, when)?;
+    until(|| first.lock().unwrap().pending().unwrap().is_none()).await?;
+    assert!(!contains(&second, &gap));
+    let (bt, br) = async_channel::unbounded();
+    let b = Client::start(client()?, second.clone(), 6, move |c| {
+        bt.try_send(c).unwrap()
+    })?;
+    until(|| b.status() == "实时同步" && contains(&second, &gap)).await?;
+    let profile = Profile::text(&legacy);
+    let update = |data| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .patch(format!(
+                "http://127.0.0.1:15873/api/history/Text/{}",
+                profile.hash
+            ))
+            .basic_auth("neon-test", Some("isolated-test"))
+            .json(&data)
+            .send()
+    };
+    update(serde_json::json!({"starred":true}))
+        .await?
+        .error_for_status()?;
+    until(|| {
+        first
+            .lock()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .rows
+            .iter()
+            .any(|r| r.text() == legacy && r.starred)
+    })
+    .await?;
+    update(serde_json::json!({"isDelete":true}))
+        .await?
+        .error_for_status()?;
+    until(|| !contains(&first, &legacy) && !contains(&second, &legacy)).await?;
+    assert!(ar.is_empty() && br.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable 3.3.3 + ClipNeo server; run serially"]
+async fn organize_and_clean() -> Result<()> {
+    use clipneo::organizer::Selection;
+    let api = client()?;
+    let other = client()?;
+    let mut socket = Hub::connect(&other).await?;
+    let mut state = api.organizer().await?.unwrap();
+    let suffix = Utc::now().timestamp_micros();
+    let group = format!("采购{suffix}");
+    let before = state.clone();
+    assert!(state.rename(None, &group));
+    let long = "测".repeat(12000);
+    let old = Utc::now() - chrono::Duration::days(8);
+    let mut samples = Vec::new();
+    for (i, text) in [
+        long.clone(),
+        long.clone(),
+        long.clone(),
+        long.clone(),
+        long.clone(),
+        long.clone(),
+        "😀".repeat(6000),
+        "短文本".into(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Upload { profile, bytes, .. } =
+            Upload::new(Content::Text(format!("{i}{suffix}{text}")))?;
+        samples.push(
+            api.ensure_history(&profile, bytes, if i == 4 { Utc::now() } else { old }, true)
+                .await?,
+        );
+    }
+    state.members.insert(samples[1].profile.id(), group.clone());
+    let http = reqwest::Client::builder().no_proxy().build()?;
+    for (i, flag) in [(2, "starred"), (3, "pinned")] {
+        http.patch(format!(
+            "http://127.0.0.1:15873/api/history/Text/{}",
+            samples[i].profile.hash
+        ))
+        .basic_auth("neon-test", Some("isolated-test"))
+        .json(&serde_json::json!({(flag):true}))
+        .send()
+        .await?
+        .error_for_status()?;
+    }
+    api.publish(&samples[5].profile).await?;
+    state.enabled = false;
+    state = api.save_organizer(&state).await?;
+    assert!(other.save_organizer(&before).await.is_err());
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if let Event::Organizer(data) = socket.next().await.unwrap() {
+                assert_eq!(data, state);
+                break;
+            }
+        }
+    })
+    .await?;
+    let mut pulled = other.organizer().await?.unwrap();
+    assert!(pulled.rename(Some(&group), &format!("改名{suffix}")));
+    let latest = other.save_organizer(&pulled).await?;
+    assert_eq!(api.organizer().await?.unwrap(), latest);
+    let preview = || {
+        http.get("http://127.0.0.1:15873/api/clipneo/preview")
+            .basic_auth("neon-test", Some("isolated-test"))
+            .send()
+    };
+    let count = preview().await?.error_for_status()?.json::<usize>().await?;
+    assert_eq!(count, 1);
+    let mut selection = Selection {
+        revision: latest.revision,
+        items: Default::default(),
+    };
+    for r in &samples {
+        selection
+            .items
+            .insert(r.profile.id(), r.last_modified.timestamp_micros());
+    }
+    selection.items.insert(samples[1].profile.id(), 0);
+    assert_eq!(api.delete_selected(&selection).await?, 4);
+    assert_eq!(
+        preview().await?.error_for_status()?.json::<usize>().await?,
+        0
+    );
+    let records = all_records(&other).await?;
+    for (i, sample) in samples.iter().enumerate() {
+        let r = records
+            .iter()
+            .find(|r| r.profile.id() == sample.profile.id())
+            .unwrap();
+        assert_eq!(r.is_deleted, matches!(i, 0 | 4 | 6 | 7));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the disposable 3.3.3 server"]
+fn connection_settings_probe() -> Result<()> {
+    let good = client()?;
+    clipneo::connection::check(good).map_err(anyhow::Error::msg)?;
+    let invalid = Api::new(serde_json::from_value(serde_json::json!({
+        "RemoteURL":"http://127.0.0.1:15873","UserName":"neon-test","Password":"wrong-test-password"
+    }))?)?;
+    assert!(clipneo::connection::check(invalid).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable SyncClipboard + ClipNeo on 127.0.0.1:15873; run serially"]
+async fn delete_current_image_after_clipboard_changes() -> Result<()> {
+    use clipneo::{
+        Store,
+        history::History,
+        organizer::{Change, Selection},
+        sync::Client,
+    };
+    use std::sync::Mutex;
+    let api = client()?;
+    let stamp = Utc::now().timestamp_micros();
+    let pixels = [stamp as u8, (stamp >> 8) as u8, (stamp >> 16) as u8, 255].repeat(24 * 24);
+    let photo = Upload::new(Content::Image(arboard::ImageData {
+        width: 24,
+        height: 24,
+        bytes: pixels.clone().into(),
+    }))?;
+    let key = photo.profile.id();
+    api.ensure_history(&photo.profile, photo.bytes, Utc::now(), true)
+        .await?;
+    api.publish(&photo.profile).await?;
+    let db = Store::new(Mutex::new(History::memory()?));
+    let other = Store::new(Mutex::new(History::memory()?));
+    let a = Client::start(client()?, db.clone(), 1, |_| {})?;
+    let b = Client::start(client()?, other.clone(), 2, |_| {})?;
+    until(|| a.status() == "实时同步" && b.status() == "实时同步").await?;
+    let contains = |store: &Store| {
+        store
+            .lock()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .rows
+            .iter()
+            .any(|e| e.key == key)
+    };
+    let snapshot = db.lock().unwrap().snapshot()?;
+    let row = snapshot.rows.iter().find(|r| r.key == key).unwrap();
+    let selection = Selection {
+        revision: snapshot.organizer.revision,
+        items: [(key.clone(), row.modified.unwrap())].into(),
+    };
+    assert_eq!(a.change(Change::DeleteOne(selection)).await??, Some(0));
+    assert!(!contains(&db) && contains(&other));
+    let current = api.current().await?;
+    assert_eq!(current.id(), key);
+    assert!(matches!(b.resolve(current).await??,Content::Image(img) if img.bytes==pixels));
+    let time = b.observe(3);
+    b.submit(
+        Upload::new(Content::Text(format!("替换图片{stamp}")))?,
+        time,
+    )?;
+    until(|| !contains(&other) && db.lock().unwrap().deferred().unwrap().is_empty()).await?;
+    assert!(!contains(&db));
+    assert!(api.download(&photo.profile).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable SyncClipboard 3.3.3 + ClipNeo on 127.0.0.1:15873"]
+async fn rich_text_workers() -> Result<()> {
+    use clipneo::{
+        Store,
+        history::History,
+        sync::{Client, content::RichText},
+    };
+    use std::sync::Mutex;
+    let api = client()?;
+    let first = Store::new(Mutex::new(History::memory()?));
+    let second = Store::new(Mutex::new(History::memory()?));
+    let (tx, rx) = async_channel::unbounded();
+    let (ty, ry) = async_channel::unbounded();
+    let a = Client::start(client()?, first.clone(), 1, move |c| {
+        tx.try_send(c).unwrap()
+    })?;
+    let b = Client::start(client()?, second.clone(), 2, move |c| {
+        ty.try_send(c).unwrap()
+    })?;
+    until(|| a.status() == "实时同步" && b.status() == "实时同步").await?;
+    let stamp = Utc::now().timestamp_micros();
+    let text = format!("富文本中文🌱{stamp}");
+    let html = format!("<b>{text}</b>");
+    let rich = || RichText::new(&html, br"{\rtf1\b example}").unwrap();
+    let p = Profile::text(&text);
+    let key = p.id();
+    a.submit(
+        Upload::new(Content::Rich(text.clone(), rich()))?,
+        a.observe(3),
+    )?;
+    let message = timeout(Duration::from_secs(6), ry.recv()).await??;
+    assert!(
+        matches!(message.content,Content::Rich(t,r) if t==text && r==rich()),
+        "实时剪贴板没收到完整格式"
+    );
+    assert_eq!(api.current().await?.text, text);
+    assert!(api.formats().await?.unwrap().contains(&key));
+    until(|| {
+        second
+            .lock()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .rows
+            .iter()
+            .any(|r| r.rich && r.key == key)
+    })
+    .await?;
+    assert!(matches!(b.resolve(p.clone()).await??, Content::Rich(t,r) if t==text && r==rich()));
+    let third = Store::new(Mutex::new(History::memory()?));
+    let c = Client::start(client()?, third.clone(), 0, |_| {})?;
+    until(|| {
+        c.status() == "实时同步"
+            && third
+                .lock()
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .rows
+                .iter()
+                .any(|r| r.rich && r.key == key)
+    })
+    .await?;
+    let long = format!("{stamp}{}", "长".repeat(12000));
+    let rtf = || RichText::new("", br"{\rtf1\b second}").unwrap();
+    b.submit(
+        Upload::new(Content::Rich(long.clone(), rtf()))?,
+        b.observe(4),
+    )?;
+    assert!(
+        matches!(timeout(Duration::from_secs(6),rx.recv()).await??.content,Content::Rich(t,r) if t==long && r==rtf())
+    );
+    assert!(
+        matches!(a.resolve(Profile::text(&long)).await??,Content::Rich(t,r) if t==long && r==rtf())
+    );
+    b.submit(Upload::new(Content::Text(text.clone()))?, b.observe(5))?;
+    assert!(
+        matches!(timeout(Duration::from_secs(6),rx.recv()).await??.content,Content::Text(t) if t==text)
+    );
+    assert!(api.format(&p).await?.is_none());
+    let snapshot = first.lock().unwrap().snapshot()?;
+    let row = snapshot
+        .rows
+        .iter()
+        .find(|e| e.key == Profile::text(&long).id())
+        .unwrap();
+    let selection = clipneo::organizer::Selection {
+        revision: snapshot.organizer.revision,
+        items: [(row.key.clone(), row.modified.unwrap())].into(),
+    };
+    assert_eq!(api.delete_selected(&selection).await?, 1);
+    assert!(!api.formats().await?.unwrap().contains(&row.key));
+    Ok(())
+}

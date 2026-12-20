@@ -1,0 +1,28 @@
+#define STR_INNER(v) #v
+#define STR(v) STR_INNER(v)
+
+1 ICON "clipneo.ico"
+
+1 VERSIONINFO
+FILEVERSION CLIPNEO_VERSION
+PRODUCTVERSION CLIPNEO_VERSION
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "ClipNeo"
+            VALUE "FileVersion", STR(CLIPNEO_VERSION_TEXT)
+            VALUE "InternalName", "ClipNeo"
+            VALUE "OriginalFilename", "ClipNeo.exe"
+            VALUE "ProductName", "ClipNeo"
+            VALUE "ProductVersion", STR(CLIPNEO_VERSION_TEXT)
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

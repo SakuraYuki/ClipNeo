@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>ClipNeo</title>
+  <defs>
+    <linearGradient id="sea" x1=".18" y1="0" x2=".79" y2="1">
+      <stop stop-color="#34e2bd"/><stop offset=".46" stop-color="#00ad9d"/><stop offset="1" stop-color="#005565"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".35" y2="1">
+      <stop stop-color="#caffef"/><stop offset=".48" stop-color="#1fbaa9"/><stop offset="1" stop-color="#003f51"/>
+    </linearGradient>
+    <linearGradient id="sheet" x1=".3" y1=".1" x2=".7" y2="1">
+      <stop stop-color="#ffffff"/><stop offset=".65" stop-color="#f1fffd"/><stop offset="1" stop-color="#c4f5ed"/>
+    </linearGradient>
+    <linearGradient id="clip" x2=".1" y2="1">
+      <stop stop-color="#fff7b8"/><stop offset=".6" stop-color="#ffda61"/><stop offset="1" stop-color="#ffad29"/>
+    </linearGradient>
+    <linearGradient id="out" x2="1" y2=".4">
+      <stop stop-color="#00c699"/><stop offset="1" stop-color="#008484"/>
+    </linearGradient>
+    <linearGradient id="back" x2="1" y2=".3">
+      <stop stop-color="#0a9f9f"/><stop offset="1" stop-color="#00556b"/>
+    </linearGradient>
+    <filter id="shade" x="-.5" y="-.5" width="2" height="2" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="18"/></filter>
+    <filter id="soft" x="-.5" y="-.5" width="2" height="2" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="8"/></filter>
+    <path id="tile" d="M512 100H393C294 100 242 107 192 140C129 183 100 240 100 385V639C100 784 129 841 192 884C242 917 294 924 393 924H631C730 924 782 917 832 884C895 841 924 784 924 639V385C924 240 895 183 832 140C782 107 730 100 631 100Z"/>
+    <rect id="paper" x="272" y="259" width="480" height="535" rx="86"/>
+    <path id="tab" d="M401 271C401 253 416 238 434 238H452C463 206 485 193 512 193C539 193 561 206 572 238H590C608 238 623 253 623 271V291Q623 323 591 323H433Q401 323 401 291Z"/>
+    <path id="arrow" d="M355 518C355 454 398 415 462 415H539V378Q539 356 558 368L664 442Q679 453 664 464L558 538Q539 551 539 528V491H449C419 491 394 506 375 533Q355 559 355 518Z"/>
+  </defs>
+  <use xlink:href="#tile" y="17" fill="#001c32" opacity=".28" filter="url(#shade)"/>
+  <use xlink:href="#tile" fill="url(#sea)" stroke="url(#edge)" stroke-width="5"/>
+  <g transform="rotate(10 512 540)">
+    <use xlink:href="#paper" y="29" fill="#00334a" opacity=".48" filter="url(#shade)"/>
+    <use xlink:href="#paper" y="8" fill="#018779"/>
+    <use xlink:href="#paper" fill="#65f8d1" stroke="#adffde" stroke-width="4"/>
+  </g>
+  <use xlink:href="#paper" y="17" fill="#003957" opacity=".45" filter="url(#shade)"/>
+  <use xlink:href="#paper" y="10" fill="#90dcd6"/>
+  <use xlink:href="#paper" fill="url(#sheet)" stroke="white" stroke-width="4"/>
+  <use xlink:href="#tab" y="14" fill="#704700" filter="url(#soft)" opacity=".24"/>
+  <use xlink:href="#tab" y="7" fill="#e88e13"/>
+  <use xlink:href="#tab" fill="url(#clip)" stroke="#fff2a6" stroke-width="4"/>
+  <circle cx="512" cy="244" r="17" fill="#fff6b1"/>
+  <circle cx="512" cy="241" r="17" fill="#048f83"/>
+  <use xlink:href="#arrow" fill="url(#out)"/>
+  <use xlink:href="#arrow" transform="rotate(180 512 548)" fill="url(#back)"/>
+</svg>

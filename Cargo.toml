@@ -1,0 +1,51 @@
+[package]
+name = "clipneo"
+version = "0.6.6"
+edition = "2024"
+publish = false
+
+[dependencies]
+arboard = "3.7"
+image = { version="0.25", default-features=false, features=["png","jpeg","gif","bmp","webp","tiff"] }
+zip = { version = "2.4", default-features=false, features=["deflate"] }
+tempfile = "3"
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+futures-util = { version = "0.3", features = ["sink"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "multipart"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "time", "net", "sync", "macros"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "font-kit"] }
+gpui-component = "1.0.0"
+global-hotkey = "0.11"
+async-channel = "2"
+dirs = "6"
+pinyin = { version = "0.11", default-features = false, features = ["plain"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+tray-icon = { version = "0.25", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+raw-window-handle = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard","NSRunningApplication","NSWorkspace","NSApplication","NSView","NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString","NSArray","NSData"] }
+core-graphics = { version = "0.25", features = ["elcapitan"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse","Win32_UI_WindowsAndMessaging"] }
+clipboard-win = "5.5"
+
+[profile.dev]
+debug = 0
+
+
+[build-dependencies]
+embed-resource = "3"
+
+[workspace]
+members = ["server/thumbnail"]
