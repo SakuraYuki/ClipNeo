@@ -10,6 +10,9 @@ ClipNeo 是一款用 Rust 和 GPUI 开发的剪贴板工具。你可以在 Mac �
 
 ## 下载
 
+> **升级到 0.7.6 前请注意**
+> 首次正常启动时，如果本机还没有账号配置文件，ClipNeo 会把已保存的独立账号从 Mac 登录钥匙串或 Windows 凭据管理器迁移到本机的 `clipneo-account.json`。**密码以明文保存**，文件权限限制为当前系统用户，使用同一身份运行的其他程序也可以读取。请勿分享或上传此文件。详见[账号保存与迁移](#账号保存与迁移)。
+
 在 [GitHub Releases](https://github.com/SakuraYuki/ClipNeo/releases/latest) 选择对应的 ZIP。校验值见同一版本的 `SHA256SUMS.txt`。
 
 | 下载包 | 适用环境 | 启动方式 |
@@ -22,13 +25,13 @@ macOS 公开下载包采用 ad hoc 签名，未经 Apple 公证。Windows 可执
 
 从 0.7.0 起，可以自行编译[独立的 Rust 服务端](server/native/README.md)，支持新同步协议和旧服务器数据迁移。连接旧服务时，客户端自动沿用原协议。
 
-只在一台电脑上记录文字时可以不配置服务器。要在设备之间同步，可连接 [SyncClipboard 3.3.3](https://github.com/Jeric-X/SyncClipboard/tree/v3.3.3)。建议两端都使用 ClipNeo 0.7.0 和配套的 Rust 服务端。打开“设置 → 同步服务器”可以查看当前是否已连接 v2。旧版 ClipNeo 0.6.6 仍可连接新服务，使用旧协议同步。
+只在一台电脑上记录文字时可以不配置服务器。要在设备之间同步，可连接 [SyncClipboard 3.3.3](https://github.com/Jeric-X/SyncClipboard/tree/v3.3.3)。建议两端都使用 ClipNeo 0.7.6。已经使用 0.7.0 独立 Rust 服务端的用户可以只升级客户端。打开“设置 → 同步服务器”可以查看当前是否已连接 v2。旧版 ClipNeo 0.6.6 仍可连接新服务，使用旧协议同步。
 
 ## 从旧服务升级
 
 整库切换请先停服、完整备份，再按[升级说明](packaging/server/README.md)执行 `migrate`。它会保留当前剪贴板和删除标记。只想把历史合并到已有账号时，请用设置里的“导入”。原服务的全局条数上限和保留天数不会沿用，新版按 ClipNeo 里设置的超长文字规则清理。
 
-卸载 SyncClipboard 前，请在 ClipNeo 设置中保存独立账号。在 Mac 上也可以先退出 ClipNeo，运行 `/Applications/ClipNeo.app/Contents/MacOS/ClipNeo --import-account`。程序会先测试连接，再将原账号保存到登录钥匙串，已有独立账号时不会覆盖。
+卸载 SyncClipboard 前，请在 ClipNeo 设置中保存独立账号。在 Mac 上也可以先退出 ClipNeo，运行 `/Applications/ClipNeo.app/Contents/MacOS/ClipNeo --import-account`。程序会先测试连接，再将原账号保存到本机配置文件，已有配置文件时不会覆盖。
 
 ## 从 ClipNeon 升级
 
@@ -43,7 +46,16 @@ macOS 公开下载包采用 ad hoc 签名，未经 Apple 公证。Windows 可执
 
 未保存独立账号时，ClipNeo 启动时读取原版当前账号。macOS 默认读取 `~/Library/Application Support/SyncClipboard/SyncClipboard.json`，Windows 默认读取 `%APPDATA%\SyncClipboard\SyncClipboard.json`。便携版或自定义目录可用环境变量 `CLIPNEO_CONFIG` 指定该 JSON 文件的完整路径。在原版更换账号后需重启 ClipNeo。
 
-在“设置 → 同步服务器”中点击“测试连接”会验证登录、历史读取和实时连接。测试当前服务器和账号可留空密码。换地址、换用户或保存独立账号时请重新输入密码。点击“保存并重启 ClipNeo”后，只有验证通过才会把独立账号写入本机的 macOS 登录钥匙串或 Windows 凭据管理器并重启。密码不会写入 SQLite 或发布包。原版配置保持不变。要切回原版，请点“恢复原版并重启”，验证通过后程序会移除本机的独立账号。不同服务器或账号的历史和分组分开显示。
+在“设置 → 同步服务器”中点击“测试连接”会验证登录、历史读取和实时连接。测试当前服务器和账号可留空密码。换地址、换用户或保存独立账号时请重新输入密码。点击“保存并重启 ClipNeo”后，只有验证通过才会保存独立账号并重启。密码不会写入 SQLite 或发布包。原版配置保持不变。要切回原版，请点“恢复原版并重启”，验证通过后程序会移除本机的独立账号。不同服务器或账号的历史和分组分开显示。
+
+### 账号保存与迁移
+
+ClipNeo 在当前用户的本地配置文件中以明文保存独立账号的服务器地址、用户名和密码。以同一用户身份运行的程序也能读取这个文件，请勿分享或提交到仓库。
+
+- Windows 使用 `%LOCALAPPDATA%\ClipNeo\clipneo-account.json`。创建文件时只授权当前用户，关闭权限继承。如果所在文件系统不支持这种访问控制，ClipNeo 会停止保存或迁移，并保留旧凭据。
+- Mac 使用 `~/Library/Application Support/ClipNeo/clipneo-account.json`，目录权限为 `700`，文件权限为 `600`。
+
+升级后第一次正常启动时，如果文件不存在，ClipNeo 会从 Windows 凭据管理器或 Mac 登录钥匙串自动迁移已有的独立账号。Mac 可能需要一次授权。旧条目保留以便回退，之后不再更新。已有配置文件时，ClipNeo 只读本地配置，遇到文件损坏或权限异常会暂停同步。切回原版时，文件会写入 `null`，避免下次启动把旧账号重新导入。请勿直接删除文件来切换账号。
 
 如果面板提示“仅本机”，先到“设置 → 同步服务器”检查账号。沿用原版时也请检查配置路径、账号类型和原版开关。配置缺失或传入 `--local` 时，ClipNeo 只记录本机文字，这期间新建的本地记录不会在恢复连接后自动上传。已有账号但网络中断时，程序每 5 秒重连，未传完的内容会留在 SQLite 中。恢复后补拉错过的历史，离线期间多次复制只会尝试把最后一次复制设为当前剪贴板。如果另一端已经复制了更新的内容，旧内容只补进历史。
 
@@ -88,18 +100,18 @@ macOS 公开下载包采用 ad hoc 签名，未经 Apple 公证。Windows 可执
 - 文字上限为 UTF-8 编码后 8 MiB。超过 10,240 个 UTF-16 代码单元的文字按服务器协议保存预览，搜索只覆盖预览，选中后读取正文。图片采用 PNG 上传。图片、文件或文件组每次最多 20 MiB，文件夹包含在文件组内，跳过含符号链接、文件名不兼容或超过 10,000 项的文件组。
 - 服务器按需为可见的图片记录生成最长 288 × 160 像素的 PNG，客户端只把最近 256 张缩略图明文缓存在本机 SQLite 中，按账号隔离，收到删除记录后同步移除。已上传的图片从服务器加载大图，预览按比例缩放到 1440 × 960 以内。实际复制仍使用原图。首次读取图片尺寸时，客户端另行请求原图开头的 8 KiB 并缓存尺寸。无法解析时只显示使用时间。没有缩略图时也可以按空格预览图片。
 - 打开面板时不会下载全部附件。远端文件成为当前剪贴板或被选用时才会下载，校验后保存在 Mac 的 `~/Library/Caches/ClipNeo/files` 或 Windows 的 `%LOCALAPPDATA%\ClipNeo\files`。文件路径需一直有效才能粘贴，目前不会自动清理，确认无需再次粘贴后可清理该目录。
-- Windows 通过系统事件监听剪贴板，macOS 空闲时每 100 毫秒检查一次，检测到变化后 4 秒内每 40 毫秒检查一次，极短时间内连续复制可能漏掉中间内容。程序跳过系统标记的敏感内容，无法识别未标记的密码。复制文件夹会包含里面的隐藏文件。
+- Windows 通过系统事件监听剪贴板，macOS 检测到复制后 4 秒内每 40 毫秒检查一次，平时每 150 毫秒检查一次，空闲时延长至 500 毫秒或 1 秒，锁屏时暂停本机剪贴板检查。极短时间内连续复制可能漏掉中间内容。程序跳过系统标记的敏感内容，无法识别未标记的密码。复制文件夹会包含里面的隐藏文件。
 - `--demo` 仅使用内存样例，关闭同步和系统剪贴板读写。
 
 ## 构建与验证
 
-项目使用 rustup 和 Rust 1.100.1。Mac 安装 Xcode 命令行工具后运行 `./packaging/macos.sh`，应用在 `target/macos.noindex` 临时打包，签名并压缩后会自动清除临时目录。发布包为 `dist/ClipNeo-0.7.0/ClipNeo-0.7.0-macOS-arm64.zip`（Apple 芯片）。更新时先退出 ClipNeo，再将解压出的应用移入“应用程序”并替换旧版。请保留 ZIP 作为备份，避免把多个解压后的应用留在聚焦能搜索到的目录。签名优先使用环境变量 `CLIPNEO_SIGN_IDENTITY`，其次读取本机 `packaging/.signing-identity` 中的证书指纹。两者都未配置时使用临时签名。请保留登录钥匙串中的签名证书和私钥，更新时使用相同证书及应用标识。源码包不包含本机签名配置或私钥。
+项目使用 rustup 和 Rust 1.100.1。Mac 安装 Xcode 命令行工具后运行 `./packaging/macos.sh`，应用在 `target/macos.noindex` 临时打包，签名并压缩后会自动清除临时目录。发布包为 `dist/ClipNeo-0.7.6/ClipNeo-0.7.6-macOS-arm64.zip`（Apple 芯片）。更新时先退出 ClipNeo，再将解压出的应用移入“应用程序”并替换旧版。请保留 ZIP 作为备份，避免把多个解压后的应用留在聚焦能搜索到的目录。签名优先使用环境变量 `CLIPNEO_SIGN_IDENTITY`，其次读取本机 `packaging/.signing-identity` 中的证书指纹。两者都未配置时使用临时签名。请保留登录钥匙串中的签名证书和私钥，更新时使用相同证书及应用标识。源码包不包含本机签名配置或私钥。
 
 Windows x64 便携版可直接运行 `ClipNeo.exe`。先退出同一台电脑上的原版 SyncClipboard，并保留账号配置。如果使用便携版配置，可在 PowerShell 中设置 `$env:CLIPNEO_CONFIG` 指向原版的 `SyncClipboard.json`，再从同一窗口运行 `.\ClipNeo.exe`。
 
 在 Mac 上交叉构建 Windows 版时，安装 Rust 目标 `x86_64-pc-windows-gnullvm`，将 LLVM-MinGW 的 bin 目录加入 PATH。将 `GPUI_SHADERS_DIR` 设置为同版 GPUI 在 Windows 构建生成的 16 个 .cso 文件所在的绝对目录，运行 `./packaging/windows-cross.sh`。构建脚本会把预编译的 Direct3D 着色器和图标、版本信息一并嵌入可执行文件。
 
-Windows x64 安装 Rust MSVC 工具链、Visual Studio 的“使用 C++ 的桌面开发”和含 fxc.exe 的 Windows SDK 后，运行 `packaging\windows.cmd`。产物位于 `dist\ClipNeo-0.7.0\ClipNeo.exe`。若 GPUI 找不到着色器编译器，可将 `GPUI_FXC_PATH` 指向 SDK 中的 fxc.exe。
+Windows x64 安装 Rust MSVC 工具链、Visual Studio 的“使用 C++ 的桌面开发”和含 fxc.exe 的 Windows SDK 后，运行 `packaging\windows.cmd`。产物位于 `dist\ClipNeo-0.7.6\ClipNeo.exe`。若 GPUI 找不到着色器编译器，可将 `GPUI_FXC_PATH` 指向 SDK 中的 fxc.exe。
 
 ```sh
 cargo test --release --locked

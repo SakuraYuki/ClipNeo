@@ -1,6 +1,6 @@
 [package]
 name = "clipneo"
-version = "0.7.0"
+version = "0.7.6"
 edition = "2024"
 publish = false
 
@@ -32,12 +32,18 @@ tray-icon = { version = "0.25", default-features = false }
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard","NSRunningApplication","NSWorkspace","NSApplication","NSView","NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSString","NSArray","NSData"] }
+block2 = "0.6"
+libc = "0.2"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard","NSRunningApplication","NSWorkspace","NSApplication","NSView","NSWindow","NSEvent","NSGraphicsContext"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString","NSArray","NSData","NSDictionary","NSValue","NSDistributedNotificationCenter","NSNotification","NSOperation","block2"] }
 core-graphics = { version = "0.25", features = ["elcapitan"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse","Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+    "Win32_Security_Authorization", "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices", "Win32_System_Threading",
+] }
 clipboard-win = {version="5.5",features=["monitor"]}
 
 [profile.dev]
@@ -49,3 +55,7 @@ embed-resource = "3"
 
 [workspace]
 members = ["core","server/thumbnail","server/native"]
+exclude = ["vendor/gpui_platform_apple"]
+
+[patch.crates-io]
+gpui_platform_apple = { path = "vendor/gpui_platform_apple" }

@@ -4,7 +4,9 @@ use crate::sync::{
 };
 use std::time::Duration;
 
-pub const CREDENTIAL: &str = "ClipNeo.SyncClipboard.v1";
+mod local;
+
+const CREDENTIAL: &str = "ClipNeo.SyncClipboard.v1";
 
 #[derive(Copy, Clone, PartialEq)]
 pub enum Source {
@@ -16,18 +18,35 @@ pub enum Source {
 impl gpui::Global for Source {}
 
 impl Source {
-    pub fn load(
-        saved: anyhow::Result<Option<(String, Vec<u8>)>>,
-    ) -> (Self, anyhow::Result<Account>) {
+    pub fn load(saved: anyhow::Result<Option<Account>>) -> (Self, anyhow::Result<Account>) {
         match saved {
             Ok(None) => (Self::Original, Account::load()),
-            Ok(Some((_, bytes))) => (
-                Self::Custom,
-                serde_json::from_slice(&bytes).map_err(Into::into),
-            ),
+            Ok(Some(account)) => (Self::Custom, Ok(account)),
             Err(err) => (Self::Locked, Err(err)),
         }
     }
+}
+
+async fn system_account(cx: &mut gpui::AsyncApp) -> anyhow::Result<Option<Account>> {
+    cx.update(|cx| cx.read_credentials(CREDENTIAL))
+        .await?
+        .map(|(_, bytes)| serde_json::from_slice(&bytes))
+        .transpose()
+        .map_err(Into::into)
+}
+
+pub async fn saved(cx: &mut gpui::AsyncApp) -> anyhow::Result<Option<Account>> {
+    let path = local::path()?;
+    local::load(&path, system_account(cx)).await
+}
+
+pub(crate) async fn save(
+    cx: &mut gpui::AsyncApp,
+    account: Option<Account>,
+) -> Result<(), &'static str> {
+    cx.background_executor().spawn(async move {
+        local::path().and_then(|path| local::write(&path, account.as_ref(), true))
+    }).await.map_err(|_| "无法保存本地账号，请检查 ClipNeo 配置目录权限")
 }
 
 pub fn check(api: Api) -> Result<(), &'static str> {
@@ -64,27 +83,16 @@ pub fn check(api: Api) -> Result<(), &'static str> {
 /// One-shot migration before uninstalling SyncClipboard. Never replace a saved account.
 #[cfg(target_os = "macos")]
 pub async fn import_account(cx: &mut gpui::AsyncApp) -> Result<(), &'static str> {
-    let read = |cx: &mut gpui::AsyncApp| cx.update(|cx| cx.read_credentials(CREDENTIAL));
-    if read(cx).await.map_err(|_| "系统凭据读取失败")?.is_some() {
-        return Err("已有独立账号，未修改");
+    if saved(cx).await.map_err(|_| "独立账号读取失败")?.is_some() {
+        return Err("已有独立账号，未覆盖");
     }
     let account = Account::load().map_err(|_| "无法读取原版账号")?;
     let api = Api::new(account.clone()).map_err(|_| "服务器配置无效")?;
     cx.background_executor()
         .spawn(async move { check(api) })
         .await?;
-    let bytes = serde_json::to_vec(&account).map_err(|_| "账号信息无效")?;
-    if !cx
-        .update(|cx| cx.write_credentials_if_not_exists(CREDENTIAL, &account.username, &bytes))
-        .await
-        .map_err(|_| "无法写入系统凭据")?
-    {
-        return Err("账号已存在，未覆盖");
-    }
-    if !matches!(read(cx).await,Ok(Some((_,v))) if v==bytes) {
-        return Err("系统凭据回读失败");
-    }
-    Ok(())
+    let path = local::path().map_err(|_| "无法访问本地配置目录")?;
+    local::write(&path, Some(&account), false).map_err(|_| "配置文件已存在或无法写入，未覆盖")
 }
 
 #[cfg(test)]
@@ -98,7 +106,7 @@ mod tests {
             serde_json::from_slice::<Account>(&bytes).unwrap().password,
             " pw "
         );
-        let (source, account) = Source::load(Ok(Some(("alice".into(), bytes))));
+        let (source, account) = Source::load(Ok(Some(serde_json::from_slice(&bytes).unwrap())));
         assert!(source == Source::Custom);
         assert_eq!(
             Api::new(account.unwrap()).unwrap().scope,

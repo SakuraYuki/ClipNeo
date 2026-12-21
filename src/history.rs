@@ -467,7 +467,7 @@ impl History {
                 .members
                 .insert(tx.last_insert_rowid().to_string(), group);
             groups.revision += 1;
-            Self::write_organizer(&tx, &self.1, &groups)?;
+            Self::write_organizer(&tx, &self.1, &groups, None)?;
         }
         tx.commit()?;
         Ok(added > 0)
@@ -560,17 +560,28 @@ impl History {
     }
 
     pub fn update_organizer(&self, value: &Organizer) -> Result<()> {
-        Self::write_organizer(&self.0, &self.1, value)
+        Self::write_organizer(&self.0, &self.1, value, None)
     }
 
-    fn write_organizer(db: &Connection, scope: &str, value: &Organizer) -> Result<()> {
+    // A migrated server can restart revision numbering. Only a fresh GET may
+    // lower the revision, and only if the cache hasn't advanced in the meantime.
+    pub(crate) fn apply_organizer_snapshot(&self, value: &Organizer, before: i64) -> Result<()> {
+        Self::write_organizer(&self.0, &self.1, value, Some(before))
+    }
+
+    fn write_organizer(
+        db: &Connection,
+        scope: &str,
+        value: &Organizer,
+        before: Option<i64>,
+    ) -> Result<()> {
         let data = serde_json::to_string(value)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         db.execute(
             "INSERT INTO organizers(scope,revision,body) VALUES(?1,?2,?3)
             ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision,body=excluded.body
-            WHERE excluded.revision>=organizers.revision",
-            params![scope, value.revision, data],
+            WHERE excluded.revision>=organizers.revision OR organizers.revision=?4",
+            params![scope, value.revision, data, before],
         )?;
         Ok(())
     }
@@ -616,7 +627,7 @@ impl History {
             _ => return Err(rusqlite::Error::InvalidQuery),
         };
         current.revision += 1;
-        Self::write_organizer(&tx, &self.1, &current)?;
+        Self::write_organizer(&tx, &self.1, &current, None)?;
         tx.commit()?;
         Ok(count)
     }
@@ -651,6 +662,10 @@ impl History {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .optional()
+    }
+
+    pub(crate) fn release_cache(&self) -> Result<()> {
+        self.0.release_memory()
     }
 
     pub fn set_panel_size(&self, width: u32, height: u32) -> Result<()> {
@@ -770,6 +785,31 @@ fn promote(db: &Connection, id: i64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_fresh_snapshot_can_lower_the_cached_revision() -> Result<()> {
+        let mut db = History::memory()?;
+        db.bind("one")?;
+        let mut old = Organizer {
+            revision: 2,
+            ..Default::default()
+        };
+        db.update_organizer(&old)?;
+        let remote = Organizer {
+            revision: 1,
+            groups: vec!["new".into()],
+            ..Default::default()
+        };
+        db.update_organizer(&remote)?;
+        assert_eq!(db.organizer()?, old);
+        old.revision = 3;
+        db.update_organizer(&old)?;
+        db.apply_organizer_snapshot(&remote, 2)?;
+        assert_eq!(db.organizer()?, old);
+        db.apply_organizer_snapshot(&remote, 3)?;
+        assert_eq!(db.organizer()?, remote);
+        Ok(())
+    }
 
     #[test]
     fn thumbnails_follow_active_history_and_account() {

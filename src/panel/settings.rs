@@ -27,7 +27,7 @@ fn section(title: &'static str) -> Div {
         .child(title)
 }
 
-use crate::connection::{self, CREDENTIAL, Source};
+use crate::connection::{self, Source};
 use crate::sync::api::{Account, Api};
 use global_hotkey::hotkey::HotKey;
 
@@ -485,7 +485,8 @@ impl Panel {
                 Source::Custom => {
                     "当前使用 ClipNeo 独立账号。恢复原版配置会移除本机保存的独立账号。"
                 }
-                Source::Locked => "系统凭据读取失败，已暂停同步。请先解锁凭据并重启 ClipNeo。",
+                Source::Locked if cfg!(target_os = "macos") => "账号读取失败，已暂停同步。请检查本地配置文件权限或首次迁移的钥匙串授权，再重启 ClipNeo。",
+                Source::Locked => "账号读取失败，已暂停同步。请检查本地配置文件权限或首次迁移的 Windows 凭据，再重启 ClipNeo。",
             }));
         for (index, (title, field)) in [
             ("服务器地址", &form.address),
@@ -513,7 +514,7 @@ impl Panel {
             );
         }
         body=body.child(hint("使用 HTTPS 地址，可包含端口和路径。测试当前连接可留空密码，保存独立账号需重新输入密码。"))
-            .child(hint(if cfg!(target_os="macos"){"账号保存在 macOS 登录钥匙串中。"}else{"账号保存在 Windows 凭据管理器中。"}))
+            .child(hint("账号和密码以明文保存在本机配置文件中，仅当前系统用户可读写。"))
             .child(section("切换服务器"))
             .child(hint("先验证登录、历史和实时连接，成功后才会保存并重启 ClipNeo。不同服务器或账号的历史和分组分开显示。"));
         if !local && source != Source::Locked {
@@ -562,7 +563,7 @@ impl Panel {
         let user = f.user.read(cx).value();
         let password = f.password.read(cx).value();
         // A blank password can check only the exact running endpoint. Never send
-        // credentials from SyncClipboard or the keychain to an edited address.
+        // credentials from the saved account to an edited address.
         if password.is_empty()
             && action == Action::Test
             && let Some(client) = &self.client
@@ -603,15 +604,7 @@ impl Panel {
                 if weak.upgrade().is_none() {
                     return Err("面板已关闭，未保存");
                 }
-                let write = if let Some(account) = account {
-                    let bytes = serde_json::to_vec(&account).map_err(|_| "账号信息无效")?;
-                    cx.update(|cx| cx.write_credentials(CREDENTIAL, &account.username, &bytes))
-                } else {
-                    cx.update(|cx| cx.delete_credentials(CREDENTIAL))
-                };
-                write
-                    .await
-                    .map_err(|_| "系统凭据保存失败，请检查钥匙串或凭据管理器权限")?;
+                connection::save(cx, account).await?;
                 cx.update(|cx| cx.restart());
                 Ok(())
             }

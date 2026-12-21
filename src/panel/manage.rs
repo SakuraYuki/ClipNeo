@@ -283,6 +283,14 @@ impl Panel {
                 }
                 Ok(Some(n)) => format!("已删除 {n} 条，受保护或刚更新的记录会保留"),
                 Ok(None) => "已保存".into(),
+                Err(error)
+                    if error
+                        .downcast_ref::<reqwest::Error>()
+                        .and_then(reqwest::Error::status)
+                        == Some(reqwest::StatusCode::CONFLICT) =>
+                {
+                    "服务器拒绝了这次操作，请核对分组和清理设置后重试".into()
+                }
                 Err(_) => "未能确认操作结果，请检查连接并刷新历史后重试".into(),
             })
         };

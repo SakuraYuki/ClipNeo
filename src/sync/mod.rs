@@ -166,10 +166,9 @@ impl Client {
                 }
             }
             .await;
-            if result.is_err()
-                && let Ok(Some(latest)) = state.api.organizer().await
-            {
-                let _ = state.store.lock().unwrap().update_organizer(&latest);
+            if result.is_err() {
+                // Refresh the panel, but never replay a rejected edit or deletion.
+                let _ = state.refresh_organizer().await;
             }
             state.dirty();
             let _ = tx.send(result);
@@ -237,10 +236,18 @@ impl State {
         }
     }
 
-    async fn backfill(&self, start: DateTime<Utc>) -> Result<()> {
+    async fn refresh_organizer(&self) -> Result<()> {
+        let before = self.store.lock().unwrap().organizer()?.revision;
         if let Some(value) = self.api.organizer().await? {
-            self.store.lock().unwrap().update_organizer(&value)?;
+            self.store
+                .lock()
+                .unwrap()
+                .apply_organizer_snapshot(&value, before)?;
         }
+        Ok(())
+    }
+
+    async fn backfill(&self, start: DateTime<Utc>) -> Result<()> {
         let after = self.store.lock().unwrap().checkpoint()?;
 
         for n in 1.. {
@@ -443,6 +450,8 @@ impl State {
             self.receive(current, latest, deliver).await;
         }
         self.own.lock().unwrap().clear();
+        // Establish the server's revision before consuming queued group events.
+        self.refresh_organizer().await?;
         let mut pulling = Box::pin(self.backfill(start));
         let mut loading = true;
         let mut sending = true;

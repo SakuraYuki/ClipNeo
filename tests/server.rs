@@ -418,6 +418,63 @@ fn connection_settings_probe() -> Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires isolated loopback server"]
+async fn delete_after_server_revision_reset() -> Result<()> {
+    use clipneo::{
+        Store,
+        history::History,
+        organizer::{Change, Selection},
+        sync::Client,
+    };
+    use std::sync::Mutex;
+
+    let api = client()?;
+    let current = api.organizer().await?.unwrap();
+    let mut old = current.clone();
+    old.revision += 1;
+    let mut db = History::memory()?;
+    db.bind(&api.scope)?;
+    db.update_organizer(&old)?;
+    let store = Store::new(Mutex::new(db));
+    let profile = Profile::text(&format!("revision-reset-{}", Utc::now().timestamp_micros()));
+    let row = api
+        .ensure_history(&profile, None, Utc::now(), false)
+        .await?;
+    let select = |revision| {
+        Change::DeleteOne(Selection {
+            revision,
+            items: [(profile.id(), row.last_modified.timestamp_micros())].into(),
+        })
+    };
+    let worker = Client::start(client()?, store.clone(), 1, |_| {})?;
+    until(|| worker.status() == "实时同步").await?;
+    let revision = || store.lock().unwrap().organizer().unwrap().revision;
+    assert_eq!(revision(), current.revision);
+
+    // A stale panel must refresh without silently repeating a destructive action.
+    store.lock().unwrap().update_organizer(&old)?;
+    let err = worker.change(select(revision())).await?.unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<reqwest::Error>().unwrap().status(),
+        Some(reqwest::StatusCode::CONFLICT)
+    );
+    assert_eq!(revision(), current.revision);
+    assert_eq!(worker.change(select(revision())).await??, Some(1));
+    until(|| {
+        !store
+            .lock()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .rows
+            .iter()
+            .any(|r| r.key == profile.id())
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires disposable SyncClipboard + ClipNeo on 127.0.0.1:15873; run serially"]
 async fn delete_current_image_after_clipboard_changes() -> Result<()> {
     use clipneo::{

@@ -824,12 +824,13 @@ dependencies = [
 
 [[package]]
 name = "clipneo"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "arboard",
  "async-channel",
  "base64 0.22.1",
+ "block2 0.6.2",
  "chrono",
  "clipboard-win",
  "clipneo-core",
@@ -842,6 +843,7 @@ dependencies = [
  "gpui-component",
  "gpui_platform",
  "image",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -861,7 +863,7 @@ dependencies = [
 
 [[package]]
 name = "clipneo-core"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -875,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "clipneo-server"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -2265,8 +2267,6 @@ dependencies = [
 [[package]]
 name = "gpui_platform_apple"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40c66e5c761edd470af0006b280667165bc660767e4baf1f426eed6315ee7c52"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2291,6 +2291,7 @@ dependencies = [
  "objc2-core-text",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-security",
@@ -4260,6 +4261,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]

@@ -2,6 +2,8 @@ mod files;
 mod manage;
 mod preview;
 mod settings;
+#[cfg(target_os = "macos")]
+mod wheel;
 use crate::organizer::Mark;
 use crate::sync::{
     Client,
@@ -30,6 +32,27 @@ const MIN_HEIGHT: f32 = 320.;
 
 pub fn init(cx: &mut App) {
     gpui_component::init(cx);
+    // Keep the caret visible without waking Metal every half second.
+    #[cfg(target_os = "macos")]
+    gpui_component::Theme::update(cx, |theme| {
+        theme.cursor_blink = gpui_component::input::CursorBlink::steady();
+    });
+    #[cfg(target_os = "macos")]
+    cx.on_window_closed(|cx, _| {
+        cx.spawn(async |cx| {
+            // GPUI closes the native panel asynchronously, with a fade-out.
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            cx.update(|cx| {
+                if cx.windows().is_empty() {
+                    platform::finish_panel_close();
+                }
+            });
+        })
+        .detach();
+    })
+    .detach();
     // Let the panel see raw key-down events (including repeats) when search is empty.
     cx.bind_keys([
         KeyBinding::new("delete", NoAction {}, Some("HistoryBrowse > Input")),
@@ -62,6 +85,9 @@ pub fn window_options(cx: &App, saved: Option<(u32, u32)>) -> WindowOptions {
         window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
         is_minimizable: false,
         kind: WindowKind::PopUp,
+        // A pinned panel still needs responsive scrolling when another app has focus.
+        #[cfg(target_os = "macos")]
+        inactive_frame_interval: None,
         ..Default::default()
     }
 }
@@ -131,6 +157,8 @@ pub struct Panel {
     visible: Vec<usize>,
     selected: usize,
     scroll: ListState,
+    #[cfg(target_os = "macos")]
+    wheel: wheel::Wheel,
     query: Entity<InputState>,
     target: Option<Target>,
     prefs: settings::Preferences,
@@ -269,6 +297,11 @@ impl Panel {
                 eprintln!("无法保存面板尺寸: {e}");
             }
             s.release_images(cx);
+            if let Ok(history) = s.history.try_lock()
+                && let Err(e) = history.release_cache()
+            {
+                eprintln!("无法释放历史缓存: {e}");
+            }
             if cx.try_global::<Shortcut>().is_some() {
                 cx.global_mut::<Shortcut>().recording = false;
             }
@@ -287,6 +320,8 @@ impl Panel {
             client: client.map(|(client, _)| client),
             history,
             visible: (0..rows.len()).collect(),
+            #[cfg(target_os = "macos")]
+            wheel: wheel::Wheel::default(),
             scroll: ListState::new(rows.len(), ListAlignment::Top, px(240.)),
             rows,
             lines,
@@ -1094,7 +1129,7 @@ impl Panel {
                     )
                     .into_any_element()
             } else {
-                div()
+                let history = div()
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -1110,8 +1145,11 @@ impl Panel {
                         Scrollbar::vertical(&self.scroll)
                             .mode(ScrollbarMode::Always)
                             .styles(|s| s.thumb(|t| t.bg(rgb(0x98aaa9)).width(px(4.)))),
-                    )
-                    .into_any_element()
+                    );
+                #[cfg(target_os = "macos")]
+                let history =
+                    history.child(self.wheel.handler(self.scroll.clone(), cx.entity_id()));
+                history.into_any_element()
             })
             .child(
                 div()

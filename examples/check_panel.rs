@@ -148,8 +148,9 @@ fn check_scroll(cx: &mut App) {
                 .await
                 .unwrap();
             let handle = AnyWindowHandle::from(handle);
+            // Exercise scrolling and resizing after the first frame has settled.
             cx.background_executor()
-                .timer(Duration::from_millis(85))
+                .timer(Duration::from_millis(500))
                 .await;
             if resize {
                 handle
@@ -170,7 +171,13 @@ fn check_scroll(cx: &mut App) {
                     .await;
             }
             // Dispatch wheel input to GPUI, then choose the bottom visible row.
-            for delta in [-180., -420., -100_000., -100_000.] {
+            for delta in [-180., -420., 160., -100_000., -100_000.] {
+                if delta > 0. {
+                    // Resume in the opposite direction after the idle queue timeout.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(350))
+                        .await;
+                }
                 handle
                     .update(cx, |_, w, cx| {
                         let position = point(px(120.), px(190.));

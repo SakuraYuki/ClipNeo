@@ -3,7 +3,7 @@
 use async_channel::Sender;
 use clipneo::{
     Store,
-    connection::{CREDENTIAL, Source},
+    connection::{self, Source},
     history::{History, Snapshot},
     panel, platform,
     shortcut::Shortcut,
@@ -22,6 +22,9 @@ use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
     menu::{Menu, MenuEvent, MenuItem},
 };
+
+#[cfg(target_os = "macos")]
+mod polling;
 
 enum Command {
     Remote(Incoming),
@@ -134,29 +137,12 @@ fn main() {
                     }
                 });
             }
+            #[cfg(target_os="macos")]
+            cx.spawn(async move |cx| polling::run(cx.background_executor(), poll).await).detach();
+            #[cfg(target_os="windows")]
             cx.spawn(async move |cx| {
-                #[cfg(target_os="macos")]
-                let mut last=platform::revision();
-                #[cfg(target_os="macos")]
-                let mut active_until=std::time::Instant::now();
-                #[cfg(target_os="macos")]
-                let mut heartbeat=std::time::Instant::now();
                 loop {
-                    #[cfg(target_os="macos")]
-                    let ms=if std::time::Instant::now()<active_until {40} else {100};
-                    #[cfg(target_os="windows")]
-                    let ms=15000;
-                    cx.background_executor().timer(Duration::from_millis(ms)).await;
-                    #[cfg(target_os="macos")]
-                    let now=std::time::Instant::now();
-                    #[cfg(target_os="macos")]
-                    {
-                        let revision=platform::revision();
-                        if revision!=last {last=revision;active_until=now+Duration::from_secs(4);}
-                        else if now<heartbeat {continue;}
-                    }
-                    #[cfg(target_os="macos")]
-                    {heartbeat=now+Duration::from_secs(15);}
+                    cx.background_executor().timer(Duration::from_secs(15)).await;
                     if poll.try_send(Command::Poll).is_err(){break;}
                 }
             }).detach();
@@ -164,7 +150,7 @@ fn main() {
         let store = Store::new(std::sync::Mutex::new(db));
         // Start at the current revision so content copied before launch stays private.
         let mut last = (!demo).then(platform::revision);
-        let saved=if demo || std::env::args().any(|a|a=="--local"){None}else{Some(cx.read_credentials(CREDENTIAL))};
+        let local = demo || std::env::args().any(|a|a=="--local");
         let tray=tray(tx.clone()).expect("无法创建 ClipNeo 托盘菜单");
         cx.set_global(Shortcut::start(&store));
         let events=tx.clone();
@@ -177,8 +163,8 @@ fn main() {
         }
         cx.spawn(async move |cx| {
             let _tray = tray;
-            let client=if let Some(saved)=saved {
-                let (source,account)=Source::load(saved.await);
+            let client=if !local {
+                let (source,account)=Source::load(connection::saved(cx).await);
                 cx.update(|cx|cx.set_global(source));
                 let remote=tx.clone();
                 match account.and_then(Api::new).and_then(|api|Client::start(api,store.clone(),last.unwrap(),move |incoming|{
@@ -186,7 +172,7 @@ fn main() {
                 })){
                     Ok(client)=>Some(client),
                     Err(_)=>{
-                        warning=warning.or(Some(if source==Source::Locked{"无法读取系统凭据，已暂停同步"}else{"仅本机 · 请在设置中检查服务器账号"}));
+                        warning=warning.or(Some(if source==Source::Locked{"无法读取同步账号，已暂停同步"}else{"仅本机 · 请在设置中检查服务器账号"}));
                         None
                     }
                 }

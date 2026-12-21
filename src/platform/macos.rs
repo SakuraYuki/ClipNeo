@@ -122,6 +122,19 @@ pub fn request_paste(cx: &mut gpui::App) {
     }
 }
 
+// AppKit can retain the last closed NSPanel and its Metal layer until the
+// next event. Advance our own event loop without generating user input.
+pub(crate) fn finish_panel_close() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    if let Some(event) = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+        NSEventType::ApplicationDefined, Default::default(), NSEventModifierFlags::empty(), 0., 0, None, 0, 0, 0,
+    ) {
+        app.postEvent_atStart(&event, false);
+    }
+}
+
 pub fn native_panel(window: &gpui::Window) -> Option<Retained<objc2_app_kit::NSWindow>> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()

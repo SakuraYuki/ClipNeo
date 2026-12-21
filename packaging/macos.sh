@@ -12,6 +12,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp packaging/Info.plist "$app/Contents/Info.plist"
 cp packaging/ClipNeo.icns "$app/Contents/Resources/"
 cp src/panel/files/LICENSE "$app/Contents/Resources/file-icons-LICENSE.txt"
+cp vendor/gpui_platform_apple/LICENSE-APACHE "$app/Contents/Resources/gpui-platform-apple-LICENSE.txt"
 cp target/release/clipneo "$app/Contents/MacOS/ClipNeo"
 identity=${CLIPNEO_SIGN_IDENTITY:-}
 if [ -z "$identity" ] && [ -f packaging/.signing-identity ]; then
