@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "clipneo"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "anyhow",
  "arboard",
@@ -863,7 +863,7 @@ dependencies = [
 
 [[package]]
 name = "clipneo-core"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "clipneo-server"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "anyhow",
  "axum",

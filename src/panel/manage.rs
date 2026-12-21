@@ -1,5 +1,6 @@
 use super::*;
 use crate::organizer::{Change, Organizer, Selection};
+use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, Default)]
@@ -26,16 +27,23 @@ impl ContentType {
             Kind::Image => Self::Image,
             Kind::File | Kind::Group => Self::File,
             Kind::Text if e.rich => Self::Rich,
-            Kind::Text if !e.remote.as_ref().is_some_and(|p| p.has_data) && is_url(e.text()) => {
-                Self::Url
-            }
+            Kind::Text if web_url(e).is_some() => Self::Url,
             Kind::Text => Self::Plain,
         }
     }
 }
 
-fn is_url(text: &str) -> bool {
-    let text = text.trim();
+// Only complete, plain-text URLs are eligible for both the filter and the menu.
+fn web_url(entry: &Entry) -> Option<reqwest::Url> {
+    if entry.rich
+        || entry
+            .remote
+            .as_ref()
+            .is_some_and(|p| p.kind != Kind::Text || p.has_data)
+    {
+        return None;
+    }
+    let text = entry.text().trim();
     let www = text
         .get(..4)
         .is_some_and(|s| s.eq_ignore_ascii_case("www."));
@@ -46,9 +54,9 @@ fn is_url(text: &str) -> bool {
         || text
             .get(..8)
             .is_some_and(|s| s.eq_ignore_ascii_case("https://")))
-        || text.chars().any(char::is_whitespace)
+        || text.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return false;
+        return None;
     }
     let full;
     let url = if www {
@@ -57,7 +65,12 @@ fn is_url(text: &str) -> bool {
     } else {
         text
     };
-    reqwest::Url::parse(url).is_ok_and(|u| u.host_str().is_some_and(|host| !www || host.len() > 4))
+    let url = reqwest::Url::parse(url).ok()?;
+    let host = url.host_str()?;
+    if www && host.len() <= 4 {
+        return None;
+    }
+    Some(url)
 }
 
 #[derive(PartialEq, Default)]
@@ -114,6 +127,41 @@ impl Manage {
 }
 
 impl Panel {
+    pub(super) fn url_menu(&self, row: Div, entry: &Entry, cx: &Context<Self>) -> AnyElement {
+        let Some(url) = web_url(entry) else {
+            return row.into_any_element();
+        };
+        let panel = cx.weak_entity();
+        let key = entry.key.clone();
+        let demo = self.demo;
+        row.id(SharedString::from(key.clone()))
+            .context_menu(move |menu, _, _| {
+                let url = url.clone();
+                let key = key.clone();
+                let panel = panel.clone();
+                menu.item(
+                    PopupMenuItem::new("在默认浏览器中打开")
+                        .disabled(demo)
+                        .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                )
+                .item(PopupMenuItem::new("复制网址").on_click(move |_, w, cx| {
+                    // A sync refresh may have reordered the rows while the menu was open.
+                    _ = panel.update(cx, |s, cx| {
+                        if s.manage.mode == Mode::Browse
+                            && !s.viewing_image()
+                            && let Some(i) =
+                                s.visible.iter().position(|&idx| s.rows[idx].key == key)
+                        {
+                            s.selected = i;
+                            s.choose(false, w, cx);
+                        }
+                    });
+                }))
+            })
+            .occlude(true)
+            .into_any_element()
+    }
+
     pub(super) fn mark_row(&mut self, i: usize, mark: Mark, cx: &mut Context<Self>) {
         if self.manage.saving || self.manage.mode != Mode::Browse {
             return;
@@ -655,6 +703,43 @@ mod tests {
         history::History,
         sync::{api::Profile, content::Upload},
     };
+
+    #[test]
+    fn browser_menu_and_url_filter_accept_the_same_complete_links() {
+        let mut db = History::memory().unwrap();
+        for (text, expected) in [
+            (
+                " WWW.example.com/a?x=1#part ",
+                Some("https://www.example.com/a?x=1#part"),
+            ),
+            ("HTTP://example.com/", Some("http://example.com/")),
+            (
+                "https://example.com/中",
+                Some("https://example.com/%E4%B8%AD"),
+            ),
+            ("请看 https://example.com", None),
+            ("https://example.com/a b", None),
+            ("file:///tmp/example", None),
+            ("javascript:alert(1)", None),
+            ("https://", None),
+            ("www.", None),
+        ] {
+            db.record(text).unwrap();
+            let row = &db.snapshot().unwrap().rows[0];
+            assert_eq!(super::web_url(row).as_ref().map(|u| u.as_str()), expected);
+            assert_eq!(ContentType::of(row) == ContentType::Url, expected.is_some());
+        }
+        let link = "https://example.com/";
+        let rich = RichText::new("<b>link</b>", &[]).unwrap();
+        db.record_formatted(link, true, Some(rich.bytes())).unwrap();
+        let mut row = db.snapshot().unwrap().rows.remove(0);
+        assert!(super::web_url(&row).is_none());
+        row.rich = false;
+        let mut profile = Profile::text(link);
+        profile.has_data = true;
+        row.remote = Some(profile);
+        assert!(super::web_url(&row).is_none());
+    }
 
     #[test]
     fn content_filters_combine_with_group_and_search() {

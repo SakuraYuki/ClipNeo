@@ -873,11 +873,13 @@ impl Panel {
                         .child(detail),
                 ),
         );
-        if actions && kind != Kind::Text {
-            Self::attachment_menu(row, entry, cx)
-        } else {
-            row.into_any_element()
+        if !actions {
+            return row.into_any_element();
         }
+        if kind != Kind::Text {
+            return Self::attachment_menu(row, entry, cx);
+        }
+        self.url_menu(row, entry, cx)
     }
 }
 
