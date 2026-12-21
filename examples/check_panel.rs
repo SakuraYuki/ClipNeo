@@ -132,13 +132,17 @@ fn check_scroll(cx: &mut App) {
         .unwrap();
     let store = Store::new(std::sync::Mutex::new(db));
     cx.spawn(async move |cx| {
-        for (resize, search) in [(false, false), (true, true)] {
+        for (query, count, expected) in [("", 979, "sample 979"), ("9", 251, "sample 978")] {
             let rows = store.clone();
             let snapshot = rows.lock().unwrap().snapshot().unwrap();
             assert_eq!(snapshot.rows.len(), 979);
             let handle = cx
                 .open_window(
-                    cx.update(|cx| panel::window_options(cx, None)),
+                    WindowOptions {
+                        // GPUI receives simulated keys directly. Leave real typing in the user's app.
+                        focus: false,
+                        ..cx.update(|cx| panel::window_options(cx, None))
+                    },
                     move |w, cx| {
                         let view =
                             cx.new(|cx| panel::Panel::new(rows, snapshot, None, true, w, cx));
@@ -152,24 +156,34 @@ fn check_scroll(cx: &mut App) {
             cx.background_executor()
                 .timer(Duration::from_millis(500))
                 .await;
-            if resize {
+            if !query.is_empty() {
                 handle
                     .update(cx, |_, w, _| w.resize(size(px(620.), px(386.))))
                     .unwrap();
                 cx.background_executor()
                     .timer(Duration::from_millis(120))
                     .await;
-            }
-            if search {
                 handle
                     .update(cx, |_, w, cx| {
-                        w.dispatch_keystroke(Keystroke::parse("9").unwrap(), cx);
+                        w.dispatch_keystroke(Keystroke::parse(query).unwrap(), cx);
                     })
                     .unwrap();
                 cx.background_executor()
                     .timer(Duration::from_millis(90))
                     .await;
             }
+            let check_state = |w: &Window, cx: &App| {
+                assert!(!w.is_window_active(), "scroll test took keyboard focus");
+                let Ok(view) = Root::read(w, cx).view().clone().downcast::<panel::Panel>() else {
+                    panic!("expected a history panel");
+                };
+                let (actual, visible) = view.read(cx).search_state(cx);
+                assert!(
+                    actual.as_ref() == query,
+                    "unexpected input in the search box"
+                );
+                assert_eq!(visible, count, "unexpected number of search results");
+            };
             // Dispatch wheel input to GPUI, then choose the bottom visible row.
             for delta in [-180., -420., 160., -100_000., -100_000.] {
                 if delta > 0. {
@@ -180,6 +194,7 @@ fn check_scroll(cx: &mut App) {
                 }
                 handle
                     .update(cx, |_, w, cx| {
+                        check_state(w, cx);
                         let position = point(px(120.), px(190.));
                         w.dispatch_event(
                             PlatformInput::Scroll(ScrollEvent {
@@ -197,6 +212,7 @@ fn check_scroll(cx: &mut App) {
             }
             handle
                 .update(cx, |_, w, cx| {
+                    check_state(w, cx);
                     let position = point(px(110.), w.viewport_size().height - px(49.));
                     click(w, cx, position);
                     w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
@@ -205,12 +221,11 @@ fn check_scroll(cx: &mut App) {
             cx.background_executor()
                 .timer(Duration::from_millis(70))
                 .await;
-            let expected = if search { "sample 978" } else { "sample 979" };
             assert_eq!(
                 store.lock().unwrap().snapshot().unwrap().rows[0].text(),
                 expected
             );
-            println!("Reached {expected}, resize={resize}, search={search}");
+            println!("Reached {expected} among {count} rows, query={query:?}");
         }
         drop(dir);
         cx.update(|cx| cx.quit());

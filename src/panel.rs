@@ -337,6 +337,12 @@ impl Panel {
         }
     }
 
+    /// Read the search box and result count for the panel regression test.
+    #[doc(hidden)]
+    pub fn search_state(&self, cx: &App) -> (SharedString, usize) {
+        (self.query.read(cx).value(), self.visible.len())
+    }
+
     fn image_selected(&self) -> bool {
         self.manage.mode == Mode::Browse
             && self.visible.get(self.selected).is_some_and(|&i| {
