@@ -1,3 +1,4 @@
+mod attachments;
 mod files;
 mod manage;
 mod preview;
@@ -144,6 +145,7 @@ pub struct Panel {
     keep_open: bool,
     resized: Option<(u32, u32)>,
     images: preview::Images,
+    attachment_task: Option<Task<()>>,
     page_focus: FocusHandle,
     manage: Manage,
     name: Entity<InputState>,
@@ -312,6 +314,7 @@ impl Panel {
             resized: None,
             page_focus: cx.focus_handle(),
             images: Default::default(),
+            attachment_task: None,
             name,
             manage: Manage {
                 data: organizer,
@@ -391,6 +394,7 @@ impl Panel {
             cx.notify();
             return;
         }
+        self.attachment_task = None;
         self.manage.feedback = None;
         self.message = None;
         #[cfg(target_os = "macos")]
@@ -694,7 +698,7 @@ impl Panel {
         buttons
     }
 
-    fn row(&mut self, i: usize, cx: &mut Context<Self>) -> Div {
+    fn row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let thumb = self.thumbnail(i, cx);
         let entry = &self.rows[self.visible[i]];
         let batch = matches!(self.manage.mode, Mode::Batch | Mode::Move | Mode::Confirm);
@@ -747,7 +751,7 @@ impl Panel {
         } else {
             None
         };
-        div().w_full().px(px(5.)).child(
+        let row = div().w_full().px(px(5.)).child(
             div()
                 .id(i)
                 .group("record")
@@ -868,7 +872,12 @@ impl Panel {
                         .text_color(rgb(0x697781))
                         .child(detail),
                 ),
-        )
+        );
+        if actions && kind != Kind::Text {
+            Self::attachment_menu(row, entry, cx)
+        } else {
+            row.into_any_element()
+        }
     }
 }
 
@@ -1143,7 +1152,7 @@ impl Panel {
                     .child(
                         list(
                             self.scroll.clone(),
-                            cx.processor(|this, i, _, cx| this.row(i, cx).into_any_element()),
+                            cx.processor(|this, i, _, cx| this.row(i, cx)),
                         )
                         .size_full(),
                     )

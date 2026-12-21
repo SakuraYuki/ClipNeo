@@ -278,25 +278,92 @@ pub fn decode(p: &Profile, bytes: Vec<u8>, cache: &Path) -> Result<Content> {
             bytes: img.into_raw().into(),
         }));
     }
-    if p.kind == Kind::File {
-        verify_file(p, &bytes)?;
-    }
+    Ok(Content::Files(save_attachment(p, bytes, cache)?))
+}
+
+pub(super) fn usable_paths(paths: &[PathBuf]) -> bool {
+    let Some(first) = paths.first() else {
+        return false;
+    };
+    paths.iter().all(|path| {
+        path.is_absolute()
+            && path.parent() == first.parent()
+            && path
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.is_dir() || meta.is_file())
+    })
+}
+
+pub(super) fn save_attachment(p: &Profile, bytes: Vec<u8>, cache: &Path) -> Result<Vec<PathBuf>> {
+    p.validate()?;
+    ensure!(p.kind != Kind::Text, "不是附件");
     let dir = tempfile::tempdir_in(cache)?;
     let paths = if p.kind == Kind::Group {
         extract(bytes, dir.path(), &p.hash)?
     } else {
-        let dest = dir.path().join(&p.text);
+        verify_file(p, &bytes)?;
+        let mut dest = dir.path().join(&p.text);
+        if p.kind == Kind::Image {
+            // Open the original bytes, but never launch an arbitrary file type as an image.
+            let format = image::guess_format(&bytes)?;
+            ensure!(format.reading_enabled(), "不支持的图片格式");
+            if image::ImageFormat::from_path(&dest).ok() != Some(format) {
+                dest.set_extension(format.extensions_str()[0]);
+            }
+        }
         fs::File::create_new(&dest)?.write_all(&bytes)?;
         vec![dest]
     };
     // Pasteboard file URLs must stay valid after the panel closes.
     let _ = dir.keep();
-    Ok(Content::Files(paths))
+    Ok(paths)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_images_preserves_verified_original_bytes() -> Result<()> {
+        let cache = tempfile::tempdir()?;
+        let upload = Upload::new(Content::Image(ImageData {
+            width: 2,
+            height: 1,
+            bytes: vec![127; 8].into(),
+        }))?;
+        let bytes = upload.bytes.unwrap();
+        let mut p = upload.profile;
+        assert!(save_attachment(&p, vec![0; 8], cache.path()).is_err());
+        assert_eq!(fs::read_dir(cache.path())?.count(), 0);
+        p.text = "image.exe".into();
+        p.hash = file_hash(&p.text, &digest(&bytes));
+        let paths = save_attachment(&p, bytes.clone(), cache.path())?;
+        assert_eq!(paths[0].extension().unwrap(), "png");
+        assert_eq!(fs::read(&paths[0])?, bytes);
+        assert!(usable_paths(&paths));
+        fs::remove_file(&paths[0])?;
+        assert!(!usable_paths(&paths));
+        Ok(())
+    }
+
+    #[test]
+    fn folders_and_multiple_files_have_a_common_location() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("资料");
+        fs::create_dir(&folder)?;
+        fs::write(folder.join("内容.txt"), "test")?;
+        let file = dir.path().join("另一个文件.txt");
+        fs::write(&file, "second")?;
+        for paths in [vec![folder.clone()], vec![folder.clone(), file]] {
+            let upload = Upload::new(Content::Files(paths.clone()))?;
+            let restored = save_attachment(&upload.profile, upload.bytes.unwrap(), dir.path())?;
+            assert_eq!(paths.len(), restored.len());
+            assert!(usable_paths(&restored));
+            assert_eq!(fs::read(restored[0].join("内容.txt"))?, b"test");
+            assert!(!usable_paths(&[folder.clone(), restored[0].clone()]));
+        }
+        Ok(())
+    }
 
     #[test]
     fn rejects_unsafe_archive_paths_before_writing() {

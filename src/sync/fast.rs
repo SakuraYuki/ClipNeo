@@ -1,7 +1,6 @@
 use super::{
     State,
     api::{Api, Kind, Profile, digest},
-    content::{Content, decode},
 };
 use anyhow::{Context, Result, ensure};
 use clipneo_core::{BLOCK, Commit, MAX_TRANSFER, Manifest, Receipt, valid_hash};
@@ -69,9 +68,9 @@ impl Api {
     }
 }
 impl State {
-    pub(super) async fn resolve_content(&self, p: &Profile) -> Result<Content> {
-        if !self.fast.load(SeqCst) || !p.has_data || p.size.unwrap_or(0) <= BLOCK as u64 {
-            return self.api.resolve(p, &self.cache).await;
+    pub(super) async fn download_data(&self, p: &Profile) -> Result<Vec<u8>> {
+        if !self.fast.load(SeqCst) || p.size.unwrap_or(0) <= BLOCK as u64 {
+            return self.api.download(p).await;
         }
         p.validate()?;
         let manifest: Manifest = self
@@ -137,6 +136,6 @@ impl State {
                 && (p.kind != Kind::Text || sum.eq_ignore_ascii_case(&p.hash)),
             "附件内容不匹配"
         );
-        decode(p, data, &self.cache)
+        Ok(data)
     }
 }

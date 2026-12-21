@@ -120,8 +120,24 @@ impl Client {
         now
     }
 
+    pub fn submit_local(&self, content: Content, time: DateTime<Utc>) -> Result<()> {
+        let originals = match &content {
+            Content::Files(paths) => paths.clone(),
+            _ => Vec::new(),
+        };
+        self.queue(Upload::new(content)?, time, &originals)
+    }
+
     pub fn submit(&self, upload: Upload, time: DateTime<Utc>) -> Result<()> {
-        self.state.store.lock().unwrap().enqueue(&upload, time)?;
+        self.queue(upload, time, &[])
+    }
+
+    fn queue(&self, upload: Upload, time: DateTime<Utc>, originals: &[PathBuf]) -> Result<()> {
+        self.state
+            .store
+            .lock()
+            .unwrap()
+            .enqueue_with_paths(&upload, time, originals)?;
         self.state.dirty();
         self.state.wake.notify_one();
         Ok(())
@@ -204,6 +220,28 @@ impl Client {
         rx
     }
 
+    // Run on the panel's background executor. Only network I/O needs the sync runtime.
+    pub async fn attachment_paths(&self, p: Profile) -> Result<Vec<PathBuf>> {
+        let state = &self.state;
+        let saved = state.store.lock().unwrap().attachment_paths(&p)?;
+        if let Some(paths) = saved.into_iter().find(|paths| content::usable_paths(paths)) {
+            return Ok(paths);
+        }
+        let pending = state.store.lock().unwrap().pending_data(&p)?;
+        let bytes = if let Some(data) = pending {
+            data
+        } else {
+            let state = state.clone();
+            let profile = p.clone();
+            self.runtime
+                .spawn(async move { state.download_data(&profile).await })
+                .await??
+        };
+        let paths = content::save_attachment(&p, bytes, &state.cache)?;
+        state.store.lock().unwrap().cache_paths(&p, &paths)?;
+        Ok(paths)
+    }
+
     pub fn resolve(&self, p: Profile) -> oneshot::Receiver<Result<Content>> {
         let (tx, rx) = oneshot::channel();
         let state = self.state.clone();
@@ -225,6 +263,19 @@ impl Client {
 }
 
 impl State {
+    async fn resolve_content(&self, p: &Profile) -> Result<Content> {
+        if !p.has_data {
+            return self.api.resolve(p, &self.cache).await;
+        }
+        let content = content::decode(p, self.download_data(p).await?, &self.cache)?;
+        if let Content::Files(paths) = &content
+            && self.store.lock().unwrap().cache_paths(p, paths).is_err()
+        {
+            eprintln!("无法记住附件的缓存位置");
+        }
+        Ok(content)
+    }
+
     fn dirty(&self) {
         self.changed.fetch_add(1, SeqCst);
     }

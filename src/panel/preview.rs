@@ -226,6 +226,18 @@ impl Panel {
                 })
                 .into_any_element(),
         };
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .justify_center()
+            .items_center()
+            .p_2()
+            .child(content);
+        let body = match index {
+            Some(i) => Self::attachment_menu(body, &self.rows[self.visible[i]], cx),
+            None => body.into_any_element(),
+        };
         Some(
             div()
                 .size_full()
@@ -268,16 +280,7 @@ impl Panel {
                             .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
                         ),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .p_2()
-                        .child(content),
-                ),
+                .child(body),
         )
     }
 

@@ -7,7 +7,10 @@ use crate::sync::{
 use chrono::{DateTime, Utc};
 use pinyin::ToPinyin;
 use rusqlite::{Connection, OptionalExtension, Result, params};
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 const MAX_ITEMS: usize = 100;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -173,6 +176,7 @@ impl History {
              CREATE TABLE IF NOT EXISTS display(id INTEGER PRIMARY KEY CHECK(id=1), thumbnails INTEGER NOT NULL, compact INTEGER NOT NULL);
              INSERT OR IGNORE INTO display VALUES(1,1,1);
              CREATE TABLE IF NOT EXISTS formats(scope TEXT,key TEXT,PRIMARY KEY(scope,key));
+             CREATE TABLE IF NOT EXISTS attachment_paths(scope TEXT,key TEXT,original INTEGER,paths TEXT NOT NULL,PRIMARY KEY(scope,key,original));
              CREATE TABLE IF NOT EXISTS thumbnails(scope TEXT, key TEXT, png BLOB NOT NULL, PRIMARY KEY(scope,key));
              CREATE TABLE IF NOT EXISTS organizers(scope TEXT PRIMARY KEY,revision INTEGER NOT NULL,body TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS sync_state(scope TEXT PRIMARY KEY,checkpoint INTEGER);
@@ -290,6 +294,10 @@ impl History {
                     params![self.1, p.id()],
                 )?;
                 tx.execute(
+                    "DELETE FROM attachment_paths WHERE scope=?1 AND key=?2",
+                    params![self.1, p.id()],
+                )?;
+                tx.execute(
                     "DELETE FROM thumbnails WHERE scope=?1 AND key=?2",
                     params![self.1, p.id()],
                 )?;
@@ -360,7 +368,24 @@ impl History {
     }
 
     pub fn enqueue(&mut self, upload: &Upload, when: DateTime<Utc>) -> Result<()> {
+        self.enqueue_with_paths(upload, when, &[])
+    }
+
+    pub(crate) fn enqueue_with_paths(
+        &mut self,
+        upload: &Upload,
+        when: DateTime<Utc>,
+        originals: &[PathBuf],
+    ) -> Result<()> {
         let tx = self.0.transaction()?;
+        if !originals.is_empty() {
+            let paths = serde_json::to_string(originals)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+            tx.execute(
+                "INSERT OR REPLACE INTO attachment_paths(scope,key,original,paths) VALUES(?1,?2,1,?3)",
+                params![self.1, upload.profile.id(), paths],
+            )?;
+        }
         tx.execute(
             "UPDATE synced SET deferred=0 WHERE scope=?1 AND key=?2 AND deferred=1",
             params![self.1, upload.profile.id()],
@@ -422,6 +447,27 @@ impl History {
             [],
         )?;
         tx.commit()
+    }
+
+    // Paths are local to this device. Never include them in a profile or upload.
+    pub(crate) fn cache_paths(&self, p: &Profile, paths: &[PathBuf]) -> anyhow::Result<()> {
+        // Do not recreate a deleted record's mapping if a download finishes late.
+        self.0.execute(
+            "INSERT OR REPLACE INTO attachment_paths(scope,key,original,paths)
+             SELECT ?1,?2,0,?3 WHERE EXISTS(SELECT 1 FROM synced WHERE scope=?1 AND key=?2 AND profile IS NOT NULL)
+             OR EXISTS(SELECT 1 FROM pending WHERE scope=?1 AND key=?2)",
+            params![self.1, p.id(), serde_json::to_string(paths)?],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn attachment_paths(&self, p: &Profile) -> anyhow::Result<Vec<Vec<PathBuf>>> {
+        let mut stmt = self.0.prepare(
+            "SELECT paths FROM attachment_paths WHERE scope=?1 AND key=?2 ORDER BY original DESC",
+        )?;
+        stmt.query_map(params![self.1, p.id()], |r| r.get::<_, String>(0))?
+            .map(|row| Ok(serde_json::from_str(&row?)?))
+            .collect()
     }
 
     pub fn pending_data(&self, p: &Profile) -> Result<Option<Vec<u8>>> {
@@ -808,6 +854,49 @@ mod tests {
         assert_eq!(db.organizer()?, old);
         db.apply_organizer_snapshot(&remote, 3)?;
         assert_eq!(db.organizer()?, remote);
+        Ok(())
+    }
+
+    #[test]
+    fn attachment_paths_stay_local_and_follow_account_and_deletion() -> anyhow::Result<()> {
+        use crate::sync::content::Content;
+        let dir = tempfile::tempdir()?;
+        let original = dir.path().join("原文件 1.txt");
+        std::fs::write(&original, "sample")?;
+        let upload = Upload::new(Content::Files(vec![original.clone()]))?;
+        let profile = &upload.profile;
+        let now = Utc::now();
+        let file = dir.path().join("history.db");
+        let mut db = History::open(&file)?;
+        db.bind("one")?;
+        db.enqueue_with_paths(&upload, now, std::slice::from_ref(&original))?;
+        assert_eq!(db.pending()?.unwrap().upload.profile.text, "原文件 1.txt");
+        let mut row = Record {
+            profile: profile.clone(),
+            last_accessed: now,
+            last_modified: now,
+            is_deleted: false,
+            starred: false,
+            pinned: false,
+        };
+        db.merge(std::slice::from_ref(&row))?;
+        db.finish(profile, now)?;
+        let cached = dir.path().join("cache").join(&profile.text);
+        db.cache_paths(profile, std::slice::from_ref(&cached))?;
+        drop(db);
+        let mut db = History::open(&file)?;
+        db.bind("two")?;
+        assert!(db.attachment_paths(profile)?.is_empty());
+        db.bind("one")?;
+        assert_eq!(
+            db.attachment_paths(profile)?,
+            [vec![original.clone()], vec![cached.clone()]]
+        );
+        row.is_deleted = true;
+        db.merge(&[row])?;
+        db.cache_paths(profile, &[cached])?;
+        assert!(db.attachment_paths(profile)?.is_empty());
+        assert!(original.exists());
         Ok(())
     }
 

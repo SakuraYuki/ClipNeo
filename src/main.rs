@@ -218,7 +218,7 @@ fn main() {
                             let sync=client.clone();
                             let result = cx.background_executor().spawn(async move {
                                 if let (Some(sync),Some(time))=(sync,time){
-                                    sync.submit(Upload::new(content)?,time)?;
+                                    sync.submit_local(content,time)?;
                                 }else if let Content::Rich(text,rich)=content{
                                     history.lock().unwrap().record_formatted(&text,true,Some(rich.bytes()))?;
                                 }else if let Content::Text(text)=content{

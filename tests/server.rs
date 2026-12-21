@@ -754,12 +754,22 @@ async fn migration_and_chunked_workers() -> Result<()> {
         data.push(rev as u8);
         fs::write(&path, &data)?;
         let time = sender.observe(rev);
-        sender.submit(Upload::new(Content::Files(vec![path]))?, time)?;
+        sender.submit_local(Content::Files(vec![path.clone()]), time)?;
         let incoming = timeout(Duration::from_secs(5), receiver.recv()).await??;
         let Content::Files(paths) = incoming.content else {
             anyhow::bail!("expected file")
         };
         assert_eq!(fs::read(&paths[0])?, data);
+        let profile = api.current().await?;
+        assert_eq!(
+            sender.attachment_paths(profile.clone()).await?,
+            std::slice::from_ref(&path)
+        );
+        fs::remove_file(path)?;
+        let restored = sender.attachment_paths(profile.clone()).await?;
+        assert_eq!(fs::read(&restored[0])?, data);
+        assert_eq!(sender.attachment_paths(profile.clone()).await?, restored);
+        assert_eq!(api.current().await?.id(), profile.id());
         let hashes: Vec<_> = data.chunks(BLOCK).map(clipneo_core::digest).collect();
         let missing: Vec<String> = reqwest::Client::new()
             .post("http://127.0.0.1:15873/api/v2/missing")
