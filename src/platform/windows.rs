@@ -7,8 +7,8 @@ use windows_sys::Win32::{
     Foundation::HWND,
     UI::{
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-            SendInput, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+            GetAsyncKeyState, GetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+            KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
         },
         WindowsAndMessaging::{
             GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
@@ -115,6 +115,19 @@ pub fn write_rich(text: &str, rich: &RichText) -> bool {
 
 pub fn write(text: &str) -> bool {
     clipboard_win::set_clipboard_string(text).is_ok()
+}
+
+// GPUI can have a focused search field while Windows still sends keys to the editor.
+// GetFocus is local to this UI thread, so also check the system foreground window.
+pub fn panel_has_keyboard_focus() -> bool {
+    let focus = unsafe { GetFocus() };
+    !focus.is_null() && focus == unsafe { GetForegroundWindow() }
+}
+
+pub fn activate_shortcut_panel(window: &gpui::Window) {
+    if !panel_has_keyboard_focus() {
+        window.activate_window();
+    }
 }
 
 #[derive(Clone)]

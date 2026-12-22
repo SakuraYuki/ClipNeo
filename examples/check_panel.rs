@@ -47,8 +47,8 @@ fn main() {
                     #[cfg(target_os = "macos")]
                     (&["cmd-backspace", "escape"][..], "gamma"),
                 ] {
-                    // Use the real nonactivating panel over an external editor. The demo
-                    // does not send any keystrokes or clipboard content to that editor.
+                    // Check native keyboard focus separately from GPUI's simulated input.
+                    // The demo never pastes into the external editor.
                     let check = focus_test && keys == ["down", "down", "up", "enter"];
                     let target = check.then(|| {
                         clipneo::platform::Target::capture().expect("focus a separate application")
@@ -59,6 +59,9 @@ fn main() {
                         .open_window(
                             WindowOptions {
                                 show: check,
+                                // Reproduce a visible popup that did not get the foreground.
+                                #[cfg(target_os = "windows")]
+                                focus: !check,
                                 ..cx.update(|cx| panel::window_options(cx, None))
                             },
                             move |w, cx| {
@@ -69,20 +72,31 @@ fn main() {
                         )
                         .await
                         .unwrap();
+                    #[cfg(target_os = "windows")]
                     if check {
                         handle
-                            .update(cx, |_, w, _| w.resize(size(px(630.), px(398.))))
+                            .update(cx, |_, w, _| clipneo::platform::activate_shortcut_panel(w))
                             .unwrap();
                     }
-                    for key in keys {
+                    for (index, key) in keys.iter().enumerate() {
                         cx.background_executor()
                             .timer(Duration::from_millis(50))
                             .await;
                         AnyWindowHandle::from(handle)
                             .update(cx, |_, w, cx| {
-                                if let Some(editor) = &target {
+                                if let Some(_editor) = &target {
                                     assert!(w.is_window_active(), "panel is not accepting keys");
-                                    assert!(editor.ready(), "the original app lost activation");
+                                    #[cfg(target_os = "macos")]
+                                    assert!(_editor.ready(), "the original app lost activation");
+                                    #[cfg(target_os = "windows")]
+                                    assert!(
+                                        clipneo::platform::panel_has_keyboard_focus(),
+                                        "keyboard input is still going to the editor"
+                                    );
+                                    // On Windows, resizing can itself activate a window.
+                                    if index == 0 {
+                                        w.resize(size(px(630.), px(398.)));
+                                    }
                                 }
                                 w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx)
                             })
@@ -105,9 +119,7 @@ fn main() {
                             history.lock().unwrap().panel_size().unwrap(),
                             Some((630, 398))
                         );
-                        println!(
-                            "Reopen size saved and editor stayed active during and after popup"
-                        );
+                        println!("Panel accepted keys and editor was active after Return");
                     }
                     println!("{keys:?} passed");
                 }
@@ -136,12 +148,15 @@ fn check_scroll(cx: &mut App) {
             let rows = store.clone();
             let snapshot = rows.lock().unwrap().snapshot().unwrap();
             assert_eq!(snapshot.rows.len(), 979);
+            // GPUI's Windows resize calls SetWindowPos without SWP_NOACTIVATE.
+            let initial_size =
+                (cfg!(target_os = "windows") && !query.is_empty()).then_some((620, 386));
             let handle = cx
                 .open_window(
                     WindowOptions {
                         // GPUI receives simulated keys directly. Leave real typing in the user's app.
                         focus: false,
-                        ..cx.update(|cx| panel::window_options(cx, None))
+                        ..cx.update(|cx| panel::window_options(cx, initial_size))
                     },
                     move |w, cx| {
                         let view =
@@ -157,12 +172,15 @@ fn check_scroll(cx: &mut App) {
                 .timer(Duration::from_millis(500))
                 .await;
             if !query.is_empty() {
-                handle
-                    .update(cx, |_, w, _| w.resize(size(px(620.), px(386.))))
-                    .unwrap();
-                cx.background_executor()
-                    .timer(Duration::from_millis(120))
-                    .await;
+                #[cfg(target_os = "macos")]
+                {
+                    handle
+                        .update(cx, |_, w, _| w.resize(size(px(620.), px(386.))))
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(120))
+                        .await;
+                }
                 handle
                     .update(cx, |_, w, cx| {
                         w.dispatch_keystroke(Keystroke::parse(query).unwrap(), cx);

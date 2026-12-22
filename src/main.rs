@@ -279,10 +279,14 @@ fn main() {
                     )
                     .await;
                 match open {
-                    // GPUI PopUp is a nonactivating NSPanel. Activating NSApp here
-                    // would make the editor resign focus and break its selection.
-                    Ok(_) if !shortcut => cx.update(|cx| cx.activate(true)),
-                    Ok(_) => {},
+                    #[cfg(target_os = "windows")]
+                    Ok(handle) if shortcut => {
+                        _ = handle.update(cx, |_, window, _| platform::activate_shortcut_panel(window));
+                    }
+                    // The nonactivating NSPanel keeps the editor's selection on macOS.
+                    #[cfg(target_os = "macos")]
+                    Ok(_) if shortcut => {},
+                    Ok(_) => cx.update(|cx| cx.activate(true)),
                     Err(e) => {
                         eprintln!("无法打开历史面板: {e}");
                         cx.update(|cx| cx.quit());
