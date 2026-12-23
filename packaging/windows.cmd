@@ -3,9 +3,9 @@ setlocal
 cd /d "%~dp0.."
 cargo build --release --locked --target x86_64-pc-windows-msvc
 if errorlevel 1 exit /b 1
-if not exist "dist\ClipNeo-0.7.10" mkdir "dist\ClipNeo-0.7.10"
-copy /Y "target\x86_64-pc-windows-msvc\release\clipneo.exe" "dist\ClipNeo-0.7.10\ClipNeo.exe" >nul
+if not exist "dist\ClipNeo-0.7.11" mkdir "dist\ClipNeo-0.7.11"
+copy /Y "target\x86_64-pc-windows-msvc\release\clipneo.exe" "dist\ClipNeo-0.7.11\ClipNeo.exe" >nul
 if errorlevel 1 exit /b 1
-copy /Y "src\panel\files\LICENSE" "dist\ClipNeo-0.7.10\file-icons-LICENSE.txt" >nul
+copy /Y "src\panel\files\LICENSE" "dist\ClipNeo-0.7.11\file-icons-LICENSE.txt" >nul
 if errorlevel 1 exit /b 1
-echo Built dist\ClipNeo-0.7.10\ClipNeo.exe
+echo Built dist\ClipNeo-0.7.11\ClipNeo.exe

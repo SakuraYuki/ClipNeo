@@ -4,6 +4,7 @@ mod manage;
 mod preview;
 mod search;
 mod settings;
+mod text;
 #[cfg(target_os = "macos")]
 mod wheel;
 use crate::organizer::Mark;
@@ -31,6 +32,27 @@ use crate::{
 
 const MIN_WIDTH: f32 = 520.;
 const MIN_HEIGHT: f32 = 320.;
+
+// A temporary plain paste must not be recorded as a new, unformatted copy.
+pub struct PlainPasteRevision(pub u64);
+impl Global for PlainPasteRevision {}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Choice {
+    Paste,
+    Copy,
+    PastePlain,
+}
+
+impl Choice {
+    fn enter(shift: bool, rich: bool) -> Self {
+        match (shift, rich) {
+            (false, _) => Self::Paste,
+            (true, true) => Self::PastePlain,
+            (true, false) => Self::Copy,
+        }
+    }
+}
 
 pub fn application() -> Application {
     #[cfg(target_os = "macos")]
@@ -153,6 +175,7 @@ pub struct Panel {
     resized: Option<(u32, u32)>,
     images: preview::Images,
     attachment_task: Option<Task<()>>,
+    editor: Option<text::Editor>,
     page_focus: FocusHandle,
     manage: Manage,
     name: Entity<InputState>,
@@ -233,14 +256,14 @@ impl Panel {
                     this.filter_rows(cx);
                 }
                 InputEvent::PressEnter { shift, .. } if !state.read(cx).is_composing() => {
-                    this.choose(!shift, window, cx)
+                    this.choose(Choice::enter(*shift, this.rich_selected()), window, cx)
                 }
                 _ => {}
             },
         )
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
-            if this.prefs.choosing {
+            if this.prefs.choosing || this.editor.is_some() {
                 return;
             }
             if this.keep_open {
@@ -331,6 +354,7 @@ impl Panel {
             page_focus: cx.focus_handle(),
             images: Default::default(),
             attachment_task: None,
+            editor: None,
             name,
             manage: Manage {
                 data: organizer,
@@ -400,11 +424,17 @@ impl Panel {
         self.target.as_ref().is_some_and(Target::allowed)
     }
 
-    fn choose(&mut self, paste: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn rich_selected(&self) -> bool {
+        self.visible
+            .get(self.selected)
+            .is_some_and(|&i| self.rows[i].rich)
+    }
+
+    fn choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         let Some(&i) = self.visible.get(self.selected) else {
             return;
         };
-        if self.viewing_image() {
+        if self.viewing_image() || self.editor.is_some() || self.manage.saving {
             return;
         }
         if self.manage.mode != Mode::Browse {
@@ -420,14 +450,15 @@ impl Panel {
             self.target = Target::capture();
         }
         let target = self.target.clone().filter(|_| !self.demo);
+        let formatted = self.rows[i].rich && choice != Choice::PastePlain;
         if let (Some(p), Some(client)) = (&self.rows[i].remote, &self.client) {
-            if p.has_data || self.rows[i].rich {
+            if p.has_data || formatted {
                 let id = p.id();
                 let before = platform::revision();
-                let download = client.resolve(p.clone());
+                let download = client.resolve_with_format(p.clone(), choice != Choice::PastePlain);
                 self.message = Some("正在读取完整内容…");
                 cx.notify();
-                cx.spawn_in(window, async move |weak, cx| {
+                self.attachment_task = Some(cx.spawn_in(window, async move |weak, cx| {
                     let result = download.await;
                     _ = weak.update_in(cx, |this, w, cx| {
                         this.message = None;
@@ -445,12 +476,11 @@ impl Panel {
                             return;
                         }
                         match result {
-                            Ok(Ok(content)) => this.finish(index, content, paste, target, w, cx),
+                            Ok(Ok(content)) => this.finish(index, content, choice, target, w, cx),
                             _ => this.message = Some("无法读取完整内容，请检查网络或文件大小"),
                         }
                     });
-                })
-                .detach();
+                }));
                 return;
             }
             if p.validate().is_err() {
@@ -460,7 +490,7 @@ impl Panel {
             }
         }
         let text = self.rows[i].text().to_owned();
-        let content = if self.rows[i].rich {
+        let content = if formatted {
             let data = self.history.lock().unwrap().local_format(self.rows[i].id);
             let Ok(Some(value)) = data.map(|v| v.and_then(|b| RichText::decode(b).ok())) else {
                 self.message = Some("无法读取富文本格式");
@@ -471,18 +501,19 @@ impl Panel {
         } else {
             Content::Text(text)
         };
-        self.finish(i, content, paste, target, window, cx);
+        self.finish(i, content, choice, target, window, cx);
     }
 
     fn finish(
         &mut self,
         i: usize,
         content: Content,
-        paste: bool,
+        choice: Choice,
         target: Option<Target>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let paste = choice != Choice::Copy;
         let rich = match &content {
             Content::Rich(_, value) if self.client.is_some() => Some(value.bytes().to_vec()),
             _ => None,
@@ -493,7 +524,16 @@ impl Panel {
             return;
         }
         let written = (!self.demo).then(platform::revision);
-        let result = if let (Some(profile), Some(client), Some(revision)) =
+        let result = if choice == Choice::PastePlain {
+            if let Some(revision) = written {
+                if let Some(client) = &self.client {
+                    client.written(revision);
+                } else {
+                    cx.set_global(PlainPasteRevision(revision));
+                }
+            }
+            Ok(())
+        } else if let (Some(profile), Some(client), Some(revision)) =
             (&self.rows[i].remote, &self.client, written)
         {
             let time = client.observe(revision);
@@ -797,7 +837,7 @@ impl Panel {
                     } else if (this.keep_open && ev.click_count() == 1)
                         || (!this.keep_open && ev.click_count() == 2)
                     {
-                        this.choose(true, win, cx);
+                        this.choose(Choice::Paste, win, cx);
                     }
                 }))
                 .when(batch, |el| {
@@ -887,10 +927,35 @@ impl Panel {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(62.))
-                        .text_right()
+                        .min_w(px(62.))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_1()
                         .text_size(px(12.))
                         .text_color(rgb(0x697781))
+                        .when(entry.rich, |el| {
+                            el.child(
+                                div()
+                                    .id(("rich-text", i))
+                                    .flex_none()
+                                    .w(px(20.))
+                                    .h(px(18.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_sm()
+                                    .bg(rgb(0xe4efff))
+                                    .text_color(rgb(0x245a9e))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .aria_label("富文本")
+                                    .tooltip(|w, cx| {
+                                        Tooltip::new("富文本 · Shift + Enter 粘贴为纯文本")
+                                            .build(w, cx)
+                                    })
+                                    .child("富"),
+                            )
+                        })
                         .child(detail),
                 ),
         );
@@ -900,13 +965,15 @@ impl Panel {
         if kind != Kind::Text {
             return Self::attachment_menu(row, entry, cx);
         }
-        self.url_menu(row, entry, cx)
+        self.text_menu(row, entry, cx)
     }
 }
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = if self.manage.mode == Mode::Settings {
+        let page = if let Some(editor) = &self.editor {
+            self.text_page(editor, cx)
+        } else if self.manage.mode == Mode::Settings {
             self.settings(cx)
         } else if let Some(page) = self.image_page(cx) {
             page
@@ -947,7 +1014,11 @@ impl Panel {
         let hint = self
             .message
             .or(self.warning)
-            .unwrap_or(if needs_permission {
+            .unwrap_or(if self.rich_selected() && paste {
+                "回车 保留格式    ⇧ Enter 粘贴纯文本    右键 更多操作"
+            } else if self.rich_selected() && !self.demo {
+                "回车 复制富文本    ⇧ Enter 复制纯文本"
+            } else if needs_permission {
                 "回车仅复制，开启辅助功能后可自动粘贴"
             } else if self.keep_open && self.demo {
                 "面板已置顶 · 仅使用示例数据"
@@ -1245,9 +1316,9 @@ impl Panel {
                                     .bg(rgb(0x117968))
                                     .hover(|s| s.bg(rgb(0x0b6657)))
                                     .text_color(rgb(0xffffff))
-                                    .on_click(
-                                        cx.listener(|this, _, w, cx| this.choose(true, w, cx)),
-                                    )
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.choose(Choice::Paste, w, cx)
+                                    }))
                                     .child(if self.demo {
                                         "模拟选择  ↵"
                                     } else if paste {

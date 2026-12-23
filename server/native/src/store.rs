@@ -342,6 +342,84 @@ impl Store {
         self.notify("RemoteHistoryChanged", json!([r]));
         Ok(())
     }
+    pub fn edit_text(&mut self, edit: TextEdit) -> Result<EditedText> {
+        let tx = self.db.transaction()?;
+        let key = edit.key;
+        let mut row = record(&tx, &key)?
+            .filter(|r| {
+                !r.is_deleted
+                    && r.profile.kind == Kind::Text
+                    && r.last_modified.timestamp_micros() == edit.modified
+            })
+            .context("text changed")?;
+        let rich: bool = tx.query_row(
+            "SELECT rich IS NOT NULL FROM clips WHERE id=?",
+            [&key],
+            |r| r.get(0),
+        )?;
+        let mut records = Vec::new();
+        let mut changed = None;
+        row.last_modified = Utc::now();
+        match edit.action {
+            TextAction::ConvertToPlain => {
+                ensure!(rich, "not formatted");
+                tx.execute("UPDATE clips SET rich=NULL WHERE id=?", [&key])?;
+            }
+            TextAction::Replace(text) => {
+                ensure!(
+                    !rich && text.len() <= MAX_TEXT && !text.trim().is_empty(),
+                    "invalid plain text"
+                );
+                let mut profile = Profile::text(&text);
+                let next = profile.id();
+                ensure!(
+                    record(&tx, &next)?.is_none_or(|r| r.is_deleted),
+                    "duplicate text"
+                );
+                // A new body has a new content key. Keep the old key as a tombstone
+                // for offline clients, without publishing a clipboard change.
+                let mut old = row.clone();
+                old.is_deleted = true;
+                old.profile.text.clear();
+                old.profile.data_name = None;
+                old.pinned = false;
+                old.starred = false;
+                save(&tx, &old)?;
+                if old.profile.has_data && current(&tx)?.id() != key {
+                    tx.execute("UPDATE clips SET manifest=NULL WHERE id=?", [&key])?;
+                }
+                records.push(old);
+                if profile.has_data {
+                    row.profile = profile.clone();
+                    save(&tx, &row)?;
+                    bind_data(&tx, &mut profile, Some(text.into_bytes()), vec![])?;
+                }
+                row.profile = profile;
+                let mut groups = organizer(&tx)?;
+                if let Some(group) = groups.members.remove(&key) {
+                    groups.members.insert(next, group);
+                    save_groups(&tx, &mut groups)?;
+                    changed = Some(groups);
+                }
+            }
+        }
+        save(&tx, &row)?;
+        tx.commit()?;
+        let new_key = row.profile.id();
+        records.push(row);
+        for record in &records {
+            self.notify("RemoteHistoryChanged", json!([record]));
+        }
+        self.notify("ClipNeoFormat", json!([new_key, false]));
+        if let Some(groups) = &changed {
+            self.notify("ClipNeoChanged", json!([groups]));
+        }
+        Ok(EditedText {
+            records,
+            organizer: changed,
+        })
+    }
+
     pub fn set_rich(&self, key: String, data: Vec<u8>) -> Result<()> {
         let rich = if data.is_empty() {
             None
@@ -448,6 +526,8 @@ impl Store {
         Ok(n)
     }
     pub fn collect(&self) -> Result<()> {
+        // Other devices can still need the previous long text while it is current.
+        self.db.execute("UPDATE clips SET manifest=NULL WHERE manifest IS NOT NULL AND id<>? AND json_extract(body,'$.isDeleted')=1", [current(&self.db)?.id()])?;
         self.db.execute("DELETE FROM blocks WHERE uploaded<unixepoch()-3600 AND hash NOT IN (SELECT j.value FROM clips c,json_each(c.manifest,'$.blocks') j WHERE c.manifest IS NOT NULL)",[])?;
         Ok(())
     }
@@ -456,6 +536,68 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_current_long_text_preserves_clipboard_and_protects_concurrent_edits() -> Result<()> {
+        let mut db = Store::open(Path::new(":memory:"))?;
+        let text = "段落\n".repeat(6000);
+        let original = Profile::text(&text);
+        let key = original.id();
+        let rich = RichText::new("<p>段落</p>", &[]).unwrap();
+        let row = db
+            .commit(Commit::new(
+                original,
+                Utc::now(),
+                true,
+                Some(text.as_bytes()),
+                Some(rich.bytes()),
+            ))?
+            .record;
+        let edit = |r: &Record, action| TextEdit {
+            key: r.profile.id(),
+            modified: r.last_modified.timestamp_micros(),
+            action,
+        };
+        let plain = db
+            .edit_text(edit(&row, TextAction::ConvertToPlain))?
+            .records
+            .remove(0);
+        assert_eq!(attachment(&db.db, &key)?, text.as_bytes());
+        db.patch(key.clone(), json!({"starred":true,"pinned":true}))?;
+        let replace = |r: &Record, text: &str| edit(r, TextAction::Replace(text.to_string()));
+        assert!(db.edit_text(replace(&plain, "过期")).is_err());
+        let marked = record(&db.db, &key)?.unwrap();
+        let mut groups = organizer(&db.db)?;
+        groups.groups.push("一组".into());
+        groups.members.insert(key.clone(), "一组".into());
+        db.groups(groups)?;
+        db.commit(Commit::new(
+            Profile::text("已有"),
+            Utc::now(),
+            false,
+            None,
+            None,
+        ))?;
+        assert!(db.edit_text(replace(&marked, "已有")).is_err());
+        assert!(!record(&db.db, &key)?.unwrap().is_deleted);
+        let saved = db.edit_text(replace(&marked, "新内容"))?;
+        let new_key = Profile::text("新内容").id();
+        let new = record(&db.db, &new_key)?.unwrap();
+        assert!(new.starred && new.pinned && !new.is_deleted);
+        assert_eq!(new.last_accessed, marked.last_accessed);
+        assert!(saved.records[0].is_deleted);
+        let groups = saved.organizer.unwrap();
+        assert_eq!(groups.members[&new_key], "一组");
+        assert!(!groups.members.contains_key(&key));
+        db.collect()?;
+        assert_eq!(current(&db.db)?.id(), key);
+        assert_eq!(attachment(&db.db, &key)?, text.as_bytes());
+        db.publish(new.profile)?;
+        db.collect()?;
+        assert!(manifest(&db.db, &key).is_err());
+        Ok(())
+    }
+
     #[test]
     fn restart_import_and_protected_cleanup() -> Result<()> {
         let tmp = tempfile::tempdir()?;

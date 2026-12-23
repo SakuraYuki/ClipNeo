@@ -1,7 +1,6 @@
 use super::*;
 use crate::organizer::{Change, Organizer, Selection};
 use gpui_component::Sizable;
-use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, Default)]
@@ -35,7 +34,7 @@ impl ContentType {
 }
 
 // Only complete, plain-text URLs are eligible for both the filter and the menu.
-fn web_url(entry: &Entry) -> Option<reqwest::Url> {
+pub(super) fn web_url(entry: &Entry) -> Option<reqwest::Url> {
     if entry.rich
         || entry
             .remote
@@ -128,41 +127,6 @@ impl Manage {
 }
 
 impl Panel {
-    pub(super) fn url_menu(&self, row: Div, entry: &Entry, cx: &Context<Self>) -> AnyElement {
-        let Some(url) = web_url(entry) else {
-            return row.into_any_element();
-        };
-        let panel = cx.weak_entity();
-        let key = entry.key.clone();
-        let demo = self.demo;
-        row.id(SharedString::from(key.clone()))
-            .context_menu(move |menu, _, _| {
-                let url = url.clone();
-                let key = key.clone();
-                let panel = panel.clone();
-                menu.item(
-                    PopupMenuItem::new("在默认浏览器中打开")
-                        .disabled(demo)
-                        .on_click(move |_, _, cx| cx.open_url(url.as_str())),
-                )
-                .item(PopupMenuItem::new("复制网址").on_click(move |_, w, cx| {
-                    // A sync refresh may have reordered the rows while the menu was open.
-                    _ = panel.update(cx, |s, cx| {
-                        if s.manage.mode == Mode::Browse
-                            && !s.viewing_image()
-                            && let Some(i) =
-                                s.visible.iter().position(|&idx| s.rows[idx].key == key)
-                        {
-                            s.selected = i;
-                            s.choose(false, w, cx);
-                        }
-                    });
-                }))
-            })
-            .occlude(true)
-            .into_any_element()
-    }
-
     pub(super) fn mark_row(&mut self, i: usize, mark: Mark, cx: &mut Context<Self>) {
         if self.manage.saving || self.manage.mode != Mode::Browse {
             return;

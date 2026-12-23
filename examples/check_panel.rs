@@ -19,6 +19,10 @@ fn main() {
                 return;
             }
             let history = Store::new(std::sync::Mutex::new(History::memory().unwrap()));
+            if std::env::args().any(|arg| arg == "--text") {
+                check_text(history, cx);
+                return;
+            }
             for text in ["测试 alpha", "beta", "gamma"] {
                 history.lock().unwrap().record(text).unwrap();
             }
@@ -304,10 +308,14 @@ fn check_scroll(cx: &mut App) {
 }
 
 fn click(w: &mut Window, cx: &mut App, position: Point<Pixels>) {
+    mouse_click(w, cx, position, MouseButton::Left);
+}
+
+fn mouse_click(w: &mut Window, cx: &mut App, position: Point<Pixels>, button: MouseButton) {
     w.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {
             position,
-            button: MouseButton::Left,
+            button,
             click_count: 1,
             ..Default::default()
         }),
@@ -316,12 +324,112 @@ fn click(w: &mut Window, cx: &mut App, position: Point<Pixels>) {
     w.dispatch_event(
         PlatformInput::MouseUp(MouseUpEvent {
             position,
-            button: MouseButton::Left,
+            button,
             click_count: 1,
             ..Default::default()
         }),
         cx,
     );
+}
+
+async fn text_window(history: &Store, cx: &mut AsyncApp) -> AnyWindowHandle {
+    let rows = history.clone();
+    let snapshot = rows.lock().unwrap().snapshot().unwrap();
+    let handle = cx
+        .open_window(
+            WindowOptions {
+                focus: false,
+                ..cx.update(|cx| panel::window_options(cx, Some((610, 408))))
+            },
+            move |w, cx| {
+                let view = cx.new(|cx| panel::Panel::new(rows, snapshot, None, true, w, cx));
+                cx.new(|cx| Root::new(view, w, cx))
+            },
+        )
+        .await
+        .unwrap();
+    let handle = AnyWindowHandle::from(handle);
+    cx.background_executor()
+        .timer(Duration::from_millis(500))
+        .await;
+    handle
+}
+
+fn check_text(history: Store, cx: &mut App) {
+    let rich = clipneo::sync::content::RichText::new("<b>原文</b>", &[]).unwrap();
+    history
+        .lock()
+        .unwrap()
+        .record_formatted("原文", true, Some(rich.bytes()))
+        .unwrap();
+    cx.spawn(async move |cx| {
+        let before = history.lock().unwrap().snapshot().unwrap().rows[0].used;
+        let handle = text_window(&history, cx).await;
+        handle
+            .update(cx, |_, w, cx| {
+                w.dispatch_keystroke(Keystroke::parse("shift-enter").unwrap(), cx);
+            })
+            .unwrap();
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+        let row = &history.lock().unwrap().snapshot().unwrap().rows[0];
+        assert_eq!(row.used, before);
+        assert!(row.rich);
+        assert_eq!(
+            history
+                .lock()
+                .unwrap()
+                .local_format(row.id)
+                .unwrap()
+                .unwrap(),
+            rich.bytes()
+        );
+        println!("Shift+Enter left history and rich formatting intact");
+        let handle = text_window(&history, cx).await;
+        let save = if cfg!(target_os = "macos") {
+            "cmd-s"
+        } else {
+            "ctrl-s"
+        };
+        let select = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        };
+        for (keys, expected) in [
+            (&["menu", "first"][..], "原文"),
+            (&["menu", "first", select, "x", "escape"][..], "原文"),
+            (
+                &["menu", "first", select, "a", "enter", "b", save][..],
+                "a\nb",
+            ),
+        ] {
+            for &key in keys {
+                handle
+                    .update(cx, |_, w, cx| match key {
+                        "menu" => mouse_click(w, cx, point(px(110.), px(88.)), MouseButton::Right),
+                        "first" => click(w, cx, point(px(145.), px(105.))),
+                        _ => {
+                            w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                        }
+                    })
+                    .unwrap_or_else(|e| panic!("panel closed before {key}: {e}"));
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+            }
+            let snapshot = history.lock().unwrap().snapshot().unwrap();
+            assert_eq!(snapshot.rows.len(), 1);
+            assert!(!snapshot.rows[0].rich, "format was not removed");
+            assert_eq!(snapshot.rows[0].text(), expected);
+            println!("{keys:?} passed");
+        }
+        handle.update(cx, |_, w, _| w.remove_window()).unwrap();
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
 }
 
 fn check_pin(history: Store, cx: &mut App) {

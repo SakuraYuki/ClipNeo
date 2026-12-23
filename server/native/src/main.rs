@@ -233,6 +233,9 @@ fn routes(app: App) -> Router {
     }))
     .route("/api/clipneo",get(|State(a):S|async move{a.run(|s|Ok(Json(organizer(&s.db)?))).await})
        .put(|State(a):S,Json(g):Json<Organizer>|async move{a.run(move|s|s.groups(g).map(Json)).await}))
+    .route("/api/clipneo/text",post(|State(a):S,Json(edit):Json<TextEdit>|async move{
+        a.run(move |s|s.edit_text(edit).map(Json)).await
+    }))
     .route("/api/clipneo/delete",post(|State(a):S,Json(value):Json<Selection>|async move{
         a.run(move|s|s.delete(Some(value),false).map(Json)).await
     }))

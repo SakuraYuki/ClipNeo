@@ -206,6 +206,9 @@ fn main() {
                 }
                 if let Some(previous) = last.as_mut() {
                     let now = platform::revision();
+                    if client.is_none() && cx.update(|cx| cx.try_global::<panel::PlainPasteRevision>().is_some_and(|r| r.0 == now)) {
+                        *previous = now;
+                    }
                     if now != client.as_ref().map_or(*previous,Client::revision) {
                         *previous = now;
                         let time=client.as_ref().map(|c|c.observe(now));

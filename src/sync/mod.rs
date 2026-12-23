@@ -192,6 +192,37 @@ impl Client {
         rx
     }
 
+    pub fn edit_text(&self, edit: clipneo_core::TextEdit) -> oneshot::Receiver<Result<()>> {
+        let (tx, rx) = oneshot::channel();
+        let state = self.state.clone();
+        self.runtime.spawn(async move {
+            let result = async {
+                let saved: clipneo_core::EditedText = state
+                    .api
+                    .request(reqwest::Method::POST, "api/clipneo/text")
+                    .json(&edit)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                let mut db = state.store.lock().unwrap();
+                db.merge(&saved.records)?;
+                if let Some(groups) = saved.organizer {
+                    db.update_organizer(&groups)?;
+                }
+                if let Some(row) = saved.records.last() {
+                    db.set_format(&row.profile.id(), false)?;
+                }
+                Ok(())
+            }
+            .await;
+            state.dirty();
+            let _ = tx.send(result);
+        });
+        rx
+    }
+
     pub fn image_resolution(&self, p: Profile) -> tokio::task::JoinHandle<Result<String>> {
         let state = self.state.clone();
         self.runtime.spawn(async move {
@@ -243,6 +274,14 @@ impl Client {
     }
 
     pub fn resolve(&self, p: Profile) -> oneshot::Receiver<Result<Content>> {
+        self.resolve_with_format(p, true)
+    }
+
+    pub(crate) fn resolve_with_format(
+        &self,
+        p: Profile,
+        formatted: bool,
+    ) -> oneshot::Receiver<Result<Content>> {
         let (tx, rx) = oneshot::channel();
         let state = self.state.clone();
         self.runtime.spawn(async move {
@@ -253,7 +292,11 @@ impl Client {
                 } else {
                     state.resolve_content(&p).await?
                 };
-                state.with_format(&p, content, true).await
+                if formatted {
+                    state.with_format(&p, content, true).await
+                } else {
+                    Ok(content)
+                }
             }
             .await;
             let _ = tx.send(result);

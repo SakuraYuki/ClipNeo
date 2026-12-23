@@ -630,6 +630,72 @@ async fn rich_text_workers() -> Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires an isolated native ClipNeo server"]
+async fn text_edits_reach_other_clients_without_copying() -> Result<()> {
+    use clipneo::{
+        Store,
+        history::History,
+        sync::{Client, content::RichText},
+    };
+    use clipneo_core::{TextAction, TextEdit};
+    use std::sync::Mutex;
+    if std::env::var_os("CLIPNEO_TEST_NATIVE").is_none() {
+        return Ok(());
+    }
+    let api = client()?;
+    let first = Store::new(Mutex::new(History::memory()?));
+    let other = Store::new(Mutex::new(History::memory()?));
+    let (tx, rx) = async_channel::unbounded();
+    let a = Client::start(client()?, first.clone(), 0, |_| {})?;
+    let b = Client::start(client()?, other.clone(), 0, move |event| {
+        let _ = tx.try_send(event);
+    })?;
+    until(|| a.status() == "实时同步" && b.status() == "实时同步").await?;
+    let text = format!("示例{}", Utc::now().timestamp_micros());
+    let key = Profile::text(&text).id();
+    a.submit_local(
+        Content::Rich(text.clone(), RichText::new("<b>示例</b>", &[]).unwrap()),
+        a.observe(1),
+    )?;
+    let _ = timeout(Duration::from_secs(6), rx.recv()).await??;
+    let stamp = |store: &Store, key: &str, rich| {
+        store
+            .lock()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|r| r.key == key && r.rich == rich)
+            .and_then(|r| r.modified)
+    };
+    until(|| stamp(&first, &key, true).is_some() && stamp(&other, &key, true).is_some()).await?;
+    let modified = stamp(&first, &key, true).unwrap();
+    a.edit_text(TextEdit {
+        key: key.clone(),
+        modified,
+        action: TextAction::ConvertToPlain,
+    })
+    .await??;
+    until(|| stamp(&other, &key, false).is_some()).await?;
+    assert!(!api.formats().await?.unwrap().contains(&key));
+    let long = format!("{text}\n{}结尾", "新内容".repeat(5000));
+    let profile = Profile::text(&long);
+    b.edit_text(TextEdit {
+        key: key.clone(),
+        modified: stamp(&other, &key, false).unwrap(),
+        action: TextAction::Replace(long.clone()),
+    })
+    .await??;
+    until(|| stamp(&first, &profile.id(), false).is_some() && stamp(&first, &key, false).is_none())
+        .await?;
+    assert!(matches!(a.resolve(profile).await??, Content::Text(t) if t==long));
+    assert_eq!(api.current().await?.id(), key);
+    assert!(rx.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn fast_commit_waits_for_ack_and_keeps_interleaved_events() -> Result<()> {
     use clipneo_core::{Commit, Receipt, Record};
     use futures_util::{SinkExt, StreamExt};

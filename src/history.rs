@@ -632,6 +632,30 @@ impl History {
         Ok(())
     }
 
+    pub fn edit_local_text(&mut self, edit: clipneo_core::TextEdit) -> anyhow::Result<()> {
+        use clipneo_core::TextAction;
+        anyhow::ensure!(self.1.is_empty(), "仅限本机记录");
+        let tx = self.0.transaction()?;
+        // Local rows use the access timestamp as their optimistic version.
+        let changed = match edit.action {
+            TextAction::ConvertToPlain => tx.execute(
+                "UPDATE history SET rich=NULL,used=used+1 WHERE id=? AND used=? AND rich IS NOT NULL",
+                params![edit.key, edit.modified],
+            )?,
+            TextAction::Replace(text) => {
+                anyhow::ensure!(!text.trim().is_empty() && text.len() <= MAX_BYTES, "文字为空或过长");
+                let (full, initials) = search_forms(&text);
+                tx.execute("UPDATE history SET body=?1,bytes=?2,chars=?3,pinyin=?4,initials=?5,used=used+1
+                    WHERE id=?6 AND used=?7 AND rich IS NULL AND NOT EXISTS
+                    (SELECT 1 FROM history WHERE bytes=?2 AND body=?1)",
+                    params![text, text.len() as i64, text.chars().count() as i64, full, initials, edit.key, edit.modified])?
+            }
+        };
+        anyhow::ensure!(changed == 1, "记录已变化或文字重复");
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn change_local(&mut self, change: Change) -> Result<Option<usize>> {
         if !self.1.is_empty() {
             return Err(rusqlite::Error::InvalidQuery);
@@ -1167,6 +1191,60 @@ mod tests {
         assert_eq!(next.upload.profile.text, "新内容");
         db.finish(&last.profile, t).unwrap();
         assert!(!db.pending().unwrap().unwrap().publish);
+    }
+
+    #[test]
+    fn local_text_edits_keep_metadata_and_refresh_search() -> anyhow::Result<()> {
+        use clipneo_core::{RichText, TextAction::*, TextEdit};
+        let mut db = History::memory()?;
+        db.record("已有")?;
+        let rich = RichText::new("<b>原文</b>", &[]).unwrap();
+        db.record_formatted("原文", true, Some(rich.bytes()))?;
+        let row = &db.snapshot()?.rows[0];
+        let edit = |row: &Entry, action| TextEdit {
+            key: row.key.clone(),
+            modified: row.modified.unwrap(),
+            action,
+        };
+        db.change_local(Change::Mark {
+            key: row.key.clone(),
+            mark: Mark::Star(true),
+        })?;
+        db.change_local(Change::Mark {
+            key: row.key.clone(),
+            mark: Mark::Pin(true),
+        })?;
+        let mut groups = db.organizer()?;
+        groups.groups.push("示例".into());
+        groups.members.insert(row.key.clone(), "示例".into());
+        db.change_local(Change::Save(groups))?;
+        assert!(
+            db.edit_local_text(edit(row, Replace("覆盖".into())))
+                .is_err()
+        );
+        db.edit_local_text(edit(row, ConvertToPlain))?;
+        assert!(db.local_format(row.id)?.is_none());
+        let plain = &db.snapshot()?.rows[0];
+        for duplicate in ["已有", "  "] {
+            assert!(
+                db.edit_local_text(edit(plain, Replace(duplicate.into())))
+                    .is_err()
+            );
+        }
+        db.edit_local_text(edit(plain, Replace("会议纪要\n🌱".into())))?;
+        assert!(
+            db.edit_local_text(edit(plain, Replace("迟到".into())))
+                .is_err()
+        );
+        let view = db.snapshot()?;
+        assert_eq!(view.rows.len(), 2);
+        let updated = &view.rows[0];
+        assert!(updated.pinned && updated.starred && !updated.rich);
+        assert_eq!(updated.text(), "会议纪要\n🌱");
+        assert_eq!(updated.text_len(), Some(6));
+        assert!(updated.matches("hyjy") && !updated.matches("原文"));
+        assert_eq!(view.organizer.members[&updated.key], "示例");
+        Ok(())
     }
 
     #[test]

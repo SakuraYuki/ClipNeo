@@ -42,6 +42,25 @@ pub struct Record {
     pub pinned: bool,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct TextEdit {
+    pub key: String,
+    pub modified: i64,
+    pub action: TextAction,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum TextAction {
+    ConvertToPlain,
+    Replace(String),
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct EditedText {
+    pub records: Vec<Record>,
+    pub organizer: Option<Organizer>,
+}
+
 pub fn digest(data: &[u8]) -> String {
     format!("{:X}", Sha256::digest(data))
 }

@@ -29,6 +29,7 @@ cargo test --workspace --release --locked
 | 追加参数 | 检查内容 |
 | --- | --- |
 | `-- --pin` | 面板置顶、连续单击和关闭 |
+| `-- --text` | 用内存样例验证 Shift + 回车保留原格式，再右键转换富文本，检查取消编辑、多行输入和保存快捷键 |
 | `-- --scroll` | 不抢键盘焦点，验证 979 条样例和搜索结果都能滚到底部 |
 | `-- --focus` | 先把光标放在另一个应用的输入框里。Windows 上检查面板能否接收键盘输入，以及回车后焦点是否回到原输入框。Mac 上检查原应用是否一直保持激活。测试不会发送粘贴快捷键 |
 | `-- --pinyin` | 仅限 Mac。先在另一个应用中选好系统简体拼音并关闭大写锁定。测试只向自己的首个面板发送 `zhong` 和空格，检查能否选出汉字，并确认原应用仍处于激活状态 |
@@ -43,7 +44,7 @@ cargo test --workspace --release --locked
 
 ## 打包 macOS 客户端
 
-安装 Xcode 命令行工具后运行 `./packaging/macos.sh`。脚本在 `target/macos.noindex` 内临时打包，签名并压缩后自动清理临时目录。Apple 芯片版本的产物形如 `dist/ClipNeo-0.7.10/ClipNeo-0.7.10-macOS-arm64.zip`。
+安装 Xcode 命令行工具后运行 `./packaging/macos.sh`。脚本在 `target/macos.noindex` 内临时打包，签名并压缩后自动清理临时目录。Apple 芯片版本的产物形如 `dist/ClipNeo-0.7.11/ClipNeo-0.7.11-macOS-arm64.zip`。
 
 签名优先使用环境变量 `CLIPNEO_SIGN_IDENTITY`，其次读取本机 `packaging/.signing-identity` 中的证书指纹。两者都未配置时使用临时签名。公开发布包用 `CLIPNEO_SIGN_IDENTITY=- ./packaging/macos.sh` 构建，不要把本机签名配置或私钥加入源码包。
 
@@ -53,7 +54,7 @@ cargo test --workspace --release --locked
 
 ### 在 Windows 上构建
 
-安装 Rust MSVC 工具链、Visual Studio 的“使用 C++ 的桌面开发”和包含 `fxc.exe` 的 Windows SDK，运行 `packaging\windows.cmd`。产物形如 `dist\ClipNeo-0.7.10\ClipNeo.exe`。若 GPUI 找不到着色器编译器，将 `GPUI_FXC_PATH` 指向 SDK 中的 `fxc.exe`。
+安装 Rust MSVC 工具链、Visual Studio 的“使用 C++ 的桌面开发”和包含 `fxc.exe` 的 Windows SDK，运行 `packaging\windows.cmd`。产物形如 `dist\ClipNeo-0.7.11\ClipNeo.exe`。若 GPUI 找不到着色器编译器，将 `GPUI_FXC_PATH` 指向 SDK 中的 `fxc.exe`。
 
 ### 在 Mac 上交叉构建
 
