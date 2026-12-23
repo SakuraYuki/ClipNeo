@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "clipneo"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "anyhow",
  "arboard",
@@ -849,6 +849,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "pinyin",
  "raw-window-handle",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",
@@ -863,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "clipneo-core"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -877,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "clipneo-server"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "anyhow",
  "axum",

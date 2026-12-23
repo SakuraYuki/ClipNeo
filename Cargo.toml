@@ -1,6 +1,6 @@
 [package]
 name = "clipneo"
-version = "0.7.9"
+version = "0.7.10"
 edition = "2024"
 publish = false
 
@@ -26,6 +26,7 @@ global-hotkey = "0.11"
 async-channel = "2"
 dirs = "6"
 pinyin = { version = "0.11", default-features = false, features = ["plain"] }
+regex = "1"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 tray-icon = { version = "0.25", default-features = false }
 

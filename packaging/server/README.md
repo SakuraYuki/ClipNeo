@@ -1,4 +1,4 @@
-# ClipNeo Server 0.7.9 · Windows x64
+# ClipNeo Server 0.7.10 · Windows x64
 
 服务端由 Rust 编写，可独立运行。每个实例使用一个账号，多台设备共享剪贴板、历史和分组。连接原版 SyncClipboard 客户端的设备请先换用 ClipNeo。旧版 ClipNeo 0.6.6 仍可使用兼容接口。
 

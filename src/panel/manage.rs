@@ -1,5 +1,6 @@
 use super::*;
 use crate::organizer::{Change, Organizer, Selection};
+use gpui_component::Sizable;
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use std::collections::BTreeMap;
 
@@ -210,20 +211,6 @@ impl Panel {
             "请等待上传完成再删除"
         };
         self.manage.feedback = Some(reason.into());
-        cx.notify();
-    }
-
-    pub(super) fn filter_rows(&mut self, cx: &mut Context<Self>) {
-        let query = self.query.read(cx).value().to_lowercase();
-        self.visible = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter_map(|(i, e)| (self.manage.accepts(e) && e.matches(&query)).then_some(i))
-            .collect();
-        self.selected = 0;
-        self.scroll
-            .reset_with_uniform_height(self.visible.len(), self.row_height());
         cx.notify();
     }
 
@@ -668,7 +655,14 @@ impl Panel {
             }
             Mode::Name(_) => {
                 bar = bar
-                    .child(div().w(px(330.)).child(Input::new(&self.name)))
+                    .child(
+                        div().w(px(330.)).child(
+                            Input::new(&self.name)
+                                .small()
+                                .h(px(25.))
+                                .focus_bordered(false),
+                        ),
+                    )
                     .child(Self::action("save-name", "保存", true, cx, |s, w, cx| {
                         s.save_name(cx);
                         s.query.update(cx, |i, cx| i.focus(w, cx));

@@ -135,6 +135,17 @@ pub(crate) fn finish_panel_close() {
     }
 }
 
+// GPUI 0.3 reads the keyboard layout before creating its AppKit application.
+// That leaves nonactivating panels without IME composition on first launch.
+// https://github.com/zed-industries/gpui/issues/134
+pub(crate) fn init_appkit() {
+    let _main = objc2::MainThreadMarker::new().expect("AppKit requires the main thread");
+    // SAFETY: GPUI registers this NSApplication subclass before main. It needs
+    // its own subclass to store the platform pointer when the run loop starts.
+    let _: *mut objc2_app_kit::NSApplication =
+        unsafe { objc2::msg_send![objc2::class!(GPUIApplication), sharedApplication] };
+}
+
 pub fn native_panel(window: &gpui::Window) -> Option<Retained<objc2_app_kit::NSWindow>> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()

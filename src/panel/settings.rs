@@ -405,7 +405,7 @@ impl Panel {
             .filter(|e| crate::organizer::candidate(draft, e, now))
             .count();
         let mut limits = controls();
-        for limit in [5000, 10000, 50000] {
+        for limit in [1000, 2000, 3000, 5000, 10000, 50000] {
             limits = limits.child(Self::action(
                 ("limit", limit),
                 format!("{limit} 字"),

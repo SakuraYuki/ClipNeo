@@ -63,7 +63,7 @@ fn tray(tx: Sender<Command>) -> Result<TrayIcon, Box<dyn std::error::Error>> {
 fn main() {
     let demo = std::env::args().any(|arg| arg == "--demo");
     let (tx, rx) = async_channel::unbounded();
-    let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    let app = panel::application().with_quit_mode(QuitMode::Explicit);
     let reopen = tx.clone();
     app.on_reopen(move |_| {
         let _ = reopen.try_send(Command::Show);

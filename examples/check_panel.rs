@@ -6,12 +6,14 @@ use gpui_component::Root;
 use std::time::Duration;
 
 fn main() {
-    gpui_platform::application()
+    panel::application()
         .with_quit_mode(QuitMode::Explicit)
         .run(|cx| {
             panel::init(cx);
             cx.set_activation_policy(ActivationPolicy::Accessory);
             let focus_test = std::env::args().any(|arg| arg == "--focus");
+            #[cfg(target_os = "macos")]
+            let focus_test = focus_test || std::env::args().any(|arg| arg == "--pinyin");
             if std::env::args().any(|arg| arg == "--scroll") {
                 check_scroll(cx);
                 return;
@@ -72,6 +74,13 @@ fn main() {
                         )
                         .await
                         .unwrap();
+                    #[cfg(target_os = "macos")]
+                    if check && std::env::args().any(|arg| arg == "--pinyin") {
+                        check_pinyin(handle.into(), cx).await;
+                        assert!(target.unwrap().ready(), "the original app lost activation");
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
                     #[cfg(target_os = "windows")]
                     if check {
                         handle
@@ -127,6 +136,49 @@ fn main() {
             })
             .detach();
         });
+}
+
+// Run with Simplified Pinyin selected. GPUI's simulated keystrokes bypass AppKit.
+#[cfg(target_os = "macos")]
+async fn check_pinyin(handle: AnyWindowHandle, cx: &mut AsyncApp) {
+    use core_graphics::{
+        event::{CGEvent, CGEventFlags},
+        event_source::{CGEventSource, CGEventSourceStateID},
+    };
+    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).unwrap();
+    // z h o n g Space, sent only to this demo process.
+    for key in [6, 4, 31, 45, 5, 49] {
+        cx.background_executor()
+            .timer(Duration::from_millis(220))
+            .await;
+        handle
+            .update(cx, |_, w, _| {
+                assert!(clipneo::platform::native_panel(w).unwrap().isKeyWindow());
+                for down in [true, false] {
+                    let event = CGEvent::new_keyboard_event(source.clone(), key, down).unwrap();
+                    event.set_flags(CGEventFlags::empty());
+                    event.post_to_pid(std::process::id() as i32);
+                }
+            })
+            .unwrap();
+    }
+    cx.background_executor()
+        .timer(Duration::from_millis(300))
+        .await;
+    handle
+        .update(cx, |_, w, cx| {
+            let Ok(view) = Root::read(w, cx).view().clone().downcast::<panel::Panel>() else {
+                panic!("expected a history panel");
+            };
+            let (text, _) = view.read(cx).search_state(cx);
+            assert!(
+                text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+                "no Chinese candidate committed"
+            );
+            w.remove_window();
+        })
+        .unwrap();
+    println!("First panel accepted a Chinese candidate via the system input method");
 }
 
 // Seed more rows than the local retention cap without touching the user's database.
@@ -276,6 +328,11 @@ fn check_pin(history: Store, cx: &mut App) {
     let rows = history.clone();
     let snapshot = rows.lock().unwrap().snapshot().unwrap();
     cx.spawn(async move |cx| {
+        // As in --focus, let the switch to accessory mode settle before showing the panel.
+        #[cfg(target_os = "macos")]
+        cx.background_executor()
+            .timer(Duration::from_millis(600))
+            .await;
         let handle = cx
             .open_window(
                 cx.update(|cx| panel::window_options(cx, Some((610, 408)))),
@@ -297,6 +354,12 @@ fn check_pin(history: Store, cx: &mut App) {
             })
             .unwrap();
         ready.await.unwrap();
+        #[cfg(target_os = "macos")]
+        handle
+            .update(cx, |_, w, _| {
+                assert!(clipneo::platform::native_panel(w).unwrap().isKeyWindow());
+            })
+            .unwrap();
         for (x, y, expected) in [
             (555., 17., "gamma"),
             (120., 113., "beta"),
@@ -316,7 +379,7 @@ fn check_pin(history: Store, cx: &mut App) {
                         "popup not pinned after clicking {x}, {y}"
                     );
                 })
-                .unwrap();
+                .unwrap_or_else(|e| panic!("panel closed before clicking {x}, {y}: {e}"));
             assert_eq!(
                 history.lock().unwrap().snapshot().unwrap().rows[0].text(),
                 expected
@@ -330,8 +393,11 @@ fn check_pin(history: Store, cx: &mut App) {
                 #[cfg(target_os = "macos")]
                 {
                     let native = clipneo::platform::native_panel(w).unwrap();
-                    assert!(
-                        native.isVisible() && !native.hidesOnDeactivate() && native.level() > 0
+                    assert!(native.isVisible() && !native.hidesOnDeactivate());
+                    assert_eq!(
+                        native.level(),
+                        objc2_app_kit::NSFloatingWindowLevel,
+                        "panel must float above editors without covering IME candidates"
                     );
                     assert!(
                         !native.isKeyWindow(),

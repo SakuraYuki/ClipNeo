@@ -2,6 +2,7 @@ mod attachments;
 mod files;
 mod manage;
 mod preview;
+mod search;
 mod settings;
 #[cfg(target_os = "macos")]
 mod wheel;
@@ -30,6 +31,12 @@ use crate::{
 
 const MIN_WIDTH: f32 = 520.;
 const MIN_HEIGHT: f32 = 320.;
+
+pub fn application() -> Application {
+    #[cfg(target_os = "macos")]
+    platform::init_appkit();
+    gpui_platform::application()
+}
 
 pub fn init(cx: &mut App) {
     gpui_component::init(cx);
@@ -162,6 +169,8 @@ pub struct Panel {
     #[cfg(target_os = "macos")]
     wheel: wheel::Wheel,
     query: Entity<InputState>,
+    search_mode: search::SearchMode,
+    search_error: Option<&'static str>,
     target: Option<Target>,
     prefs: settings::Preferences,
     demo: bool,
@@ -178,7 +187,13 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Self {
         #[cfg(target_os = "macos")]
-        window.set_native_titlebar_visibility(false);
+        {
+            window.set_native_titlebar_visibility(false);
+            // GPUI popups default to the menu level, above macOS input candidates.
+            if let Some(panel) = platform::native_panel(window) {
+                panel.setLevel(objc2_app_kit::NSFloatingWindowLevel);
+            }
+        }
         let Snapshot {
             organizer,
             client,
@@ -196,7 +211,8 @@ impl Panel {
             }
         })
         .detach();
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索文字或拼音"));
+        let search_mode = search::SearchMode::Plain;
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(search_mode.placeholder()));
         cx.subscribe_in(
             &query,
             window,
@@ -333,6 +349,8 @@ impl Panel {
             warning,
             selected: 0,
             query,
+            search_mode,
+            search_error: None,
             target,
             prefs: Default::default(),
             demo,
@@ -549,7 +567,10 @@ impl Panel {
     }
 
     fn move_selection(&mut self, step: isize, cx: &mut Context<Self>) {
-        if self.query.read(cx).is_composing() || self.visible.is_empty() {
+        if matches!(self.manage.mode, Mode::Name(_))
+            || self.query.read(cx).is_composing()
+            || self.visible.is_empty()
+        {
             return;
         }
         self.selected = self
@@ -1037,18 +1058,7 @@ impl Panel {
                                 ),
                             )),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .rounded_md()
-                            .bg(rgb(0xf4f6f8))
-                            .child(
-                                Input::new(&self.query)
-                                    .appearance(false)
-                                    .focus_bordered(false),
-                            ),
-                    )
+                    .child(self.search_box(cx))
                     .child(
                         div()
                             .flex()
@@ -1116,7 +1126,9 @@ impl Panel {
                     }),
             )
             .child(if self.visible.is_empty() {
-                let (title, caption) = if self.rows.is_empty() {
+                let (title, caption) = if let Some(error) = self.search_error {
+                    ("无法搜索", error)
+                } else if self.rows.is_empty() {
                     ("还没有剪贴板记录", "复制内容后，用快捷键打开这里。")
                 } else if self.manage.content.is_some() {
                     (

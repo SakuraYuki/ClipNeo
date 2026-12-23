@@ -1170,6 +1170,28 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_counts_chinese_characters_and_keeps_the_limit() {
+        for limit in [1000, 2000, 3000] {
+            let mut db = History::memory().unwrap();
+            db.record_local(&"字".repeat(limit), true).unwrap();
+            db.record_local(&"字".repeat(limit + 1), true).unwrap();
+            db.0.execute("UPDATE history SET used=id", []).unwrap();
+            db.record_local("当前内容", true).unwrap();
+            db.change_local(Change::Save(Organizer {
+                enabled: true,
+                limit,
+                ..Default::default()
+            }))
+            .unwrap();
+            db.clean_local().unwrap();
+            let view = db.snapshot().unwrap();
+            assert_eq!(view.organizer.limit, limit);
+            assert_eq!(view.rows.len(), 2);
+            assert_eq!(view.rows[1].text_len(), Some(limit));
+        }
+    }
+
+    #[test]
     fn group_and_cleanup_rules_survive_restart_and_protect_items() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("storage.sqlite3");
