@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "clipneo"
-version = "0.7.11"
+version = "0.7.12"
 dependencies = [
  "anyhow",
  "arboard",
@@ -852,8 +852,10 @@ dependencies = [
  "regex",
  "reqwest",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
@@ -864,7 +866,7 @@ dependencies = [
 
 [[package]]
 name = "clipneo-core"
-version = "0.7.11"
+version = "0.7.12"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -878,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "clipneo-server"
-version = "0.7.11"
+version = "0.7.12"
 dependencies = [
  "anyhow",
  "axum",

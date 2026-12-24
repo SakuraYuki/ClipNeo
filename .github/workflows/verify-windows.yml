@@ -67,3 +67,41 @@ jobs:
           } finally {
             if (!$client.HasExited) { $client.Kill() }
           }
+      - name: Check desktop update restart and rollback
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          $version = $env:TAG.Substring(1)
+          if ([version]$version -lt [version]'0.7.12') { return }
+          $dir = Join-Path $PWD 'desktop'
+          $exe = Join-Path $dir 'ClipNeo.exe'
+          $hash = (Get-FileHash $exe).Hash.ToLowerInvariant()
+          # Use the verified client twice. A mismatched expected version must
+          # cause the helper to restore and start the previous copy.
+          foreach ($rollback in $false, $true) {
+            $stage = New-Item -ItemType Directory -Path "$dir\.clipneo-update-test$rollback.noindex"
+            $helper = Join-Path $stage 'update.exe'
+            Copy-Item $exe $helper
+            Copy-Item $exe (Join-Path $stage 'ClipNeo.exe')
+            $expected = if ($rollback) { '0.0.0' } else { $version }
+            $parent = Start-Process $exe -ArgumentList '--demo','--background' -PassThru
+            try {
+              $proc = Start-Process $helper -WorkingDirectory $dir -ArgumentList '--apply-update',$parent.Id,$expected,$hash -PassThru
+            } finally {
+              if (!$parent.HasExited) { $parent.Kill() }
+              $parent.WaitForExit()
+            }
+            if (!$proc.WaitForExit(65000)) { throw 'Update helper timed out' }
+            $apps = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id)" |
+              Where-Object { $_.ExecutablePath -eq $exe })
+            try {
+              if ($apps.Count -ne 1) { throw 'Expected one running client after update' }
+              if (($apps[0].CommandLine -match '--update-rolled-back') -ne $rollback) { throw 'Unexpected update outcome' }
+              if ((Get-FileHash $exe).Hash -ne $hash) { throw 'Installed executable changed' }
+              for ($i=0; $i -lt 20 -and (Test-Path $stage.FullName); $i++) { Start-Sleep -Milliseconds 500 }
+              if (Test-Path $stage.FullName) { throw 'Update directory was not cleaned up' }
+            } finally {
+              foreach ($app in $apps) { Stop-Process -Id $app.ProcessId -Force }
+            }
+          }

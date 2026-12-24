@@ -175,6 +175,8 @@ impl History {
              CREATE TABLE IF NOT EXISTS shortcut(id INTEGER PRIMARY KEY CHECK(id=1),binding TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS display(id INTEGER PRIMARY KEY CHECK(id=1), thumbnails INTEGER NOT NULL, compact INTEGER NOT NULL);
              INSERT OR IGNORE INTO display VALUES(1,1,1);
+             CREATE TABLE IF NOT EXISTS update_settings(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL);
+             INSERT OR IGNORE INTO update_settings VALUES(1,'download');
              CREATE TABLE IF NOT EXISTS formats(scope TEXT,key TEXT,PRIMARY KEY(scope,key));
              CREATE TABLE IF NOT EXISTS attachment_paths(scope TEXT,key TEXT,original INTEGER,paths TEXT NOT NULL,PRIMARY KEY(scope,key,original));
              CREATE TABLE IF NOT EXISTS thumbnails(scope TEXT, key TEXT, png BLOB NOT NULL, PRIMARY KEY(scope,key));
@@ -407,6 +409,11 @@ impl History {
             ],
         )?;
         tx.commit()
+    }
+
+    pub(crate) fn uploads_pending(&self) -> Result<bool> {
+        self.0
+            .query_row("SELECT EXISTS(SELECT 1 FROM pending)", [], |row| row.get(0))
     }
 
     pub fn pending(&self) -> Result<Option<Pending>> {
@@ -758,6 +765,19 @@ impl History {
         Ok(())
     }
 
+    pub(crate) fn update_mode(&self) -> Result<String> {
+        self.0
+            .query_row("SELECT mode FROM update_settings WHERE id=1", [], |r| {
+                r.get(0)
+            })
+    }
+
+    pub(crate) fn set_update_mode(&self, mode: &str) -> Result<()> {
+        self.0
+            .execute("UPDATE update_settings SET mode=?1 WHERE id=1", [mode])?;
+        Ok(())
+    }
+
     pub fn set_display(&self, thumbnails: bool, compact: bool) -> Result<()> {
         self.0.execute(
             "UPDATE display SET thumbnails=?1,compact=?2 WHERE id=1",
@@ -1094,8 +1114,10 @@ mod tests {
         let mut db = History::open(&path).unwrap();
         db.bind("second").unwrap();
         assert!(db.pending().unwrap().is_none());
+        assert!(db.uploads_pending().unwrap());
         db.bind("first").unwrap();
         db.finish(&item.upload.profile, item.when).unwrap();
+        assert!(!db.uploads_pending().unwrap());
         db.bind("first").unwrap();
         assert!(db.pending().unwrap().is_none());
     }

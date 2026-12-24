@@ -1,5 +1,6 @@
 use super::*;
 use crate::organizer::Change;
+use crate::updates::{self, Mode as UpdateMode, Status, Updater};
 
 fn line(title: &'static str, controls: Div) -> Div {
     div()
@@ -38,6 +39,7 @@ enum Tab {
     Server,
     Cleanup,
     Import,
+    Updates,
 }
 
 #[derive(Default)]
@@ -72,6 +74,25 @@ fn hint(text: impl Into<SharedString>) -> Div {
 }
 
 impl Panel {
+    pub(super) fn settings_button(cx: &mut Context<Self>) -> Stateful<Div> {
+        let (label, tab) = match cx.try_global::<Updater>().map(|u| &u.status) {
+            Some(Status::Available(_)) => ("设置 · 有新版", Tab::Updates),
+            Some(Status::Ready(..)) => ("设置 · 已下载", Tab::Updates),
+            _ => ("设置", Tab::General),
+        };
+        Self::action(
+            "settings",
+            label,
+            tab == Tab::Updates,
+            cx,
+            move |s, w, cx| {
+                s.manage.draft = s.manage.data.clone();
+                s.manage.mode = Mode::Settings;
+                s.open_tab(tab, w, cx);
+            },
+        )
+    }
+
     fn open_tab(&mut self, tab: Tab, w: &mut Window, cx: &mut Context<Self>) {
         cx.global_mut::<Shortcut>().recording = false;
         self.page_focus.focus(w, cx);
@@ -171,6 +192,7 @@ impl Panel {
             ("server", "同步服务器", Tab::Server),
             ("cleanup", "自动清理", Tab::Cleanup),
             ("import", "导入", Tab::Import),
+            ("updates", "更新", Tab::Updates),
         ] {
             tabs = tabs.child(Self::action(
                 id,
@@ -210,6 +232,7 @@ impl Panel {
             Tab::Server => self.server(cx),
             Tab::Cleanup => self.cleanup(cx),
             Tab::Import => self.import_page(cx),
+            Tab::Updates => self.updates_page(cx),
         };
         let status = self
             .manage
@@ -247,6 +270,122 @@ impl Panel {
                     .child(status)
                     .child(self.client.as_ref().map_or("仅本机", Client::status)),
             )
+    }
+
+    fn updates_page(&self, cx: &mut Context<Self>) -> Div {
+        let Some(u) = cx.try_global::<Updater>() else {
+            return div().child(hint("演示模式不检查更新。"));
+        };
+        let (mode, local, busy, error) = (u.mode, u.local, u.busy, u.error);
+        let can_install = u.can_install;
+        let mut actions = controls();
+        let status = match &u.status {
+            Status::Idle => "尚未检查更新".to_owned(),
+            Status::Current => "当前已是最新版本".to_owned(),
+            Status::Available(pkg) => {
+                let text = format!(
+                    "发现新版 {} · {:.1} MiB",
+                    pkg.version,
+                    pkg.size as f64 / 1048576.
+                );
+                if busy.is_none() {
+                    actions = actions.child(Self::action(
+                        "download-package",
+                        "立即下载",
+                        true,
+                        cx,
+                        |_, _, cx| updates::download(cx),
+                    ));
+                }
+                text
+            }
+            Status::Ready(pkg, _) => {
+                let text = format!("{} 已下载，校验通过", pkg.version);
+                if busy.is_none() {
+                    actions = actions.child(Self::action(
+                        "show-update",
+                        "显示更新包",
+                        true,
+                        cx,
+                        |_, _, cx| updates::download(cx),
+                    ));
+                }
+                text
+            }
+        };
+        if let Some(progress) = busy {
+            actions = actions.child(progress);
+        } else {
+            actions = actions.child(Self::action(
+                "check-now",
+                "检查更新",
+                false,
+                cx,
+                |_, _, cx| updates::check(cx),
+            ));
+        }
+        let mut body = div()
+            .child(section("客户端更新"))
+            .child(line(
+                concat!("当前版本  ", env!("CARGO_PKG_VERSION")),
+                actions,
+            ))
+            .child(hint(status))
+            .children(error.map(|e| hint(e).text_color(rgb(0xb64b37))));
+        if local {
+            body = body.child(hint("本次以 --local 启动，仅支持手动检查和下载。"));
+        } else {
+            let mut buttons = controls();
+            for (value, label) in [
+                (UpdateMode::Off, "关闭"),
+                (UpdateMode::Check, "仅检查"),
+                (UpdateMode::Download, "自动下载"),
+                (UpdateMode::Install, "自动安装"),
+            ] {
+                if value == UpdateMode::Install && !can_install {
+                    continue;
+                }
+                buttons = buttons.child(Self::action(
+                    value.key(),
+                    label,
+                    value == mode,
+                    cx,
+                    move |s, _, cx| {
+                        if s.history
+                            .lock()
+                            .unwrap()
+                            .set_update_mode(value.key())
+                            .is_err()
+                        {
+                            s.manage.feedback = Some("无法保存更新设置".into());
+                            return;
+                        }
+                        updates::change_mode(cx, value);
+                    },
+                ));
+            }
+            body = body
+                .child(line("自动更新 · 仅本机", buttons))
+                .child(hint(match mode {
+                    UpdateMode::Off => "仅在点击“检查更新”时访问 GitHub。",
+                    UpdateMode::Check => {
+                        "启动后和运行期间每 24 小时检查一次，有新版时在设置按钮上提醒。"
+                    }
+                    UpdateMode::Download => {
+                        "启动后和运行期间每 24 小时检查一次，发现新版后自动下载。"
+                    }
+                    UpdateMode::Install => {
+                        "启动后和运行期间每 24 小时检查一次，自动下载并安装正式版。"
+                    }
+                }));
+        }
+        body.child(hint(if mode == UpdateMode::Install && !local {
+            "关闭面板、待上传队列清空后，ClipNeo 会在后台更新并重启。"
+        } else if !can_install && !local {
+            "开发版不自动替换程序。请沿用原签名构建和安装。"
+        } else {
+            "更新包来自 GitHub。安装前请退出 ClipNeo，解压后手动替换旧版。"
+        }))
     }
 
     fn apply_key(&mut self, key: HotKey, cx: &mut Context<Self>) {

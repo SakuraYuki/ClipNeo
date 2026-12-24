@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | 历史数据库 | `~/Library/Application Support/ClipNeo/history.sqlite3` | `%LOCALAPPDATA%\ClipNeo\history.sqlite3` |
 | 附件缓存 | `~/Library/Caches/ClipNeo/files` | `%LOCALAPPDATA%\ClipNeo\files` |
+| [客户端更新包](usage.md#客户端更新) | `~/Library/Caches/ClipNeo/updates` | `%LOCALAPPDATA%\ClipNeo\updates` |
 
 如果从 ClipNeon 升级，程序可能仍在使用[旧数据目录](migration.md#升级客户端)。无法打开数据库时，应用会提示本次只使用内存数据库。同步历史按服务器和账号隔离。100 条、合计 8 MiB 的历史限制只适用于纯本机记录。
 

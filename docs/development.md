@@ -44,17 +44,21 @@ cargo test --workspace --release --locked
 
 ## 打包 macOS 客户端
 
-安装 Xcode 命令行工具后运行 `./packaging/macos.sh`。脚本在 `target/macos.noindex` 内临时打包，签名并压缩后自动清理临时目录。Apple 芯片版本的产物形如 `dist/ClipNeo-0.7.11/ClipNeo-0.7.11-macOS-arm64.zip`。
+安装 Xcode 命令行工具后运行 `./packaging/macos.sh`。脚本在 `target/macos.noindex` 内临时打包，签名并压缩后自动清理临时目录。Apple 芯片版本的产物形如 `dist/ClipNeo-0.7.12/ClipNeo-0.7.12-macOS-arm64.zip`。
 
 签名优先使用环境变量 `CLIPNEO_SIGN_IDENTITY`，其次读取本机 `packaging/.signing-identity` 中的证书指纹。两者都未配置时使用临时签名。公开发布包用 `CLIPNEO_SIGN_IDENTITY=- ./packaging/macos.sh` 构建，不要把本机签名配置或私钥加入源码包。
 
 本机更新时保留钥匙串中的证书和私钥，沿用同一证书和应用标识。先退出旧进程，再把解压出的应用移到“应用程序”替换旧版。建议保留 ZIP 作为备份，避免聚焦搜索到多个解压后的副本。
 
+自动安装仅适用于名为 `ClipNeo.app`、应用标识为 `local.clipneo.desktop` 的 ad hoc 签名包。安装前会校验包内版本和签名。发布时如增减应用资源文件，请同步修改 `src/updates/install.rs` 中的解压清单。
+
 ## 打包 Windows x64 客户端
+
+两个 Windows 打包脚本都会在构建时设置 `CLIPNEO_PUBLIC_BUILD=1`，让发布的 `ClipNeo.exe` 提供“自动安装”选项。手动构建公开包时也要设置此环境变量。普通 Cargo 开发构建保留手动安装方式。
 
 ### 在 Windows 上构建
 
-安装 Rust MSVC 工具链、Visual Studio 的“使用 C++ 的桌面开发”和包含 `fxc.exe` 的 Windows SDK，运行 `packaging\windows.cmd`。产物形如 `dist\ClipNeo-0.7.11\ClipNeo.exe`。若 GPUI 找不到着色器编译器，将 `GPUI_FXC_PATH` 指向 SDK 中的 `fxc.exe`。
+安装 Rust MSVC 工具链、Visual Studio 的“使用 C++ 的桌面开发”和包含 `fxc.exe` 的 Windows SDK，运行 `packaging\windows.cmd`。产物形如 `dist\ClipNeo-0.7.12\ClipNeo.exe`。若 GPUI 找不到着色器编译器，将 `GPUI_FXC_PATH` 指向 SDK 中的 `fxc.exe`。
 
 ### 在 Mac 上交叉构建
 

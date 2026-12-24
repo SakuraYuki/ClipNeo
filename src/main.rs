@@ -61,6 +61,9 @@ fn tray(tx: Sender<Command>) -> Result<TrayIcon, Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    if clipneo::updates::run_helper() {
+        return;
+    }
     let demo = std::env::args().any(|arg| arg == "--demo");
     let (tx, rx) = async_channel::unbounded();
     let app = panel::application().with_quit_mode(QuitMode::Explicit);
@@ -148,11 +151,15 @@ fn main() {
             }).detach();
         }
         let store = Store::new(std::sync::Mutex::new(db));
+        let history_opened = warning.is_none();
         // Start at the current revision so content copied before launch stays private.
         let mut last = (!demo).then(platform::revision);
         let local = demo || std::env::args().any(|a|a=="--local");
         let tray=tray(tx.clone()).expect("无法创建 ClipNeo 托盘菜单");
         cx.set_global(Shortcut::start(&store));
+        if !demo {
+            clipneo::updates::start(cx, &store, local);
+        }
         let events=tx.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |e:GlobalHotKeyEvent|{
             if e.state==HotKeyState::Pressed {let _=events.try_send(Command::Toggle(e.id));}
@@ -163,6 +170,12 @@ fn main() {
         }
         cx.spawn(async move |cx| {
             let _tray = tray;
+            // Credential migration may wait for the user at a system prompt.
+            // Confirm that the database, tray and event loop are ready first.
+            if !demo && !clipneo::updates::started(history_opened) {
+                cx.update(|cx| cx.quit());
+                return;
+            }
             let client=if !local {
                 let (source,account)=Source::load(connection::saved(cx).await);
                 cx.update(|cx|cx.set_global(source));
@@ -241,6 +254,12 @@ fn main() {
                     }
                 }
                 if matches!(command, Command::Poll) {
+                    if !demo && history_opened && !write_failed && rx.is_empty()
+                        && client.as_ref().map(Client::revision).or(last)==Some(platform::revision())
+                        && cx.update(|cx| clipneo::updates::install_if_idle(cx,&store)) {
+                        cx.update(|cx| cx.quit());
+                        break;
+                    }
                     continue;
                 }
                 if let Some(handle) = cx.update(|cx| cx.windows().first().copied()) {

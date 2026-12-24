@@ -10,3 +10,4 @@ pub mod connection;
 pub mod organizer;
 pub mod shortcut;
 pub mod sync;
+pub mod updates;

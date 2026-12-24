@@ -217,6 +217,8 @@ impl Panel {
                 panel.setLevel(objc2_app_kit::NSFloatingWindowLevel);
             }
         }
+        cx.observe_global::<crate::updates::Updater>(|_, cx| cx.notify())
+            .detach();
         let Snapshot {
             organizer,
             client,
@@ -1139,17 +1141,7 @@ impl Panel {
                             .text_size(px(12.))
                             .text_color(rgb(0x61717c))
                             .when(self.manage.mode == Mode::Browse, |el| {
-                                el.child(Self::action(
-                                    "settings",
-                                    "设置",
-                                    false,
-                                    cx,
-                                    |s, w, cx| {
-                                        s.manage.draft = s.manage.data.clone();
-                                        s.manage.mode = Mode::Settings;
-                                        s.page_focus.focus(w, cx);
-                                    },
-                                ))
+                                el.child(Self::settings_button(cx))
                             })
                             .child(
                                 icon_button(
