@@ -9,13 +9,14 @@ use crate::Store;
 use anyhow::{Context, Result};
 use api::{Api, Profile};
 use chrono::{DateTime, Utc};
+use clipneo_core::{Kind, MAX_SYNC_FILE, MAX_TRANSFER, MIB};
 use content::{Content, Upload};
 use hub::{Event, Hub};
 use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicI64, AtomicU64, Ordering::SeqCst},
+        atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering::SeqCst},
     },
     time::Duration,
 };
@@ -36,6 +37,9 @@ struct State {
     wake: Notify,
     fast: std::sync::atomic::AtomicBool,
     status: Mutex<&'static str>,
+    progress: AtomicUsize,
+    server_mib: AtomicUsize,
+    notice: Mutex<Option<String>>,
     changed: AtomicU64,
     revision: AtomicU64,
     local_time: AtomicI64,
@@ -72,6 +76,9 @@ impl Client {
             wake: Notify::new(),
             fast: false.into(),
             status: Mutex::new("正在连接"),
+            progress: AtomicUsize::new(usize::MAX),
+            server_mib: AtomicUsize::new(MAX_SYNC_FILE / MIB),
+            notice: Mutex::default(),
             changed: AtomicU64::new(0),
             revision: AtomicU64::new(revision),
             local_time: AtomicI64::new(0),
@@ -120,24 +127,56 @@ impl Client {
         now
     }
 
+    pub fn transfer_status(&self) -> Option<String> {
+        if let Some(notice) = self.state.notice.lock().unwrap().clone() {
+            return Some(notice);
+        }
+        match self.state.progress.load(SeqCst) {
+            usize::MAX => None,
+            n => Some(format!("正在上传文件 · {n}%")),
+        }
+    }
+
     pub fn submit_local(&self, content: Content, time: DateTime<Utc>) -> Result<()> {
-        let originals = match &content {
-            Content::Files(paths) => paths.clone(),
-            _ => Vec::new(),
+        let Content::Files(paths) = content else {
+            return self.submit(Upload::new(content)?, time);
         };
-        self.queue(Upload::new(content)?, time, &originals)
-    }
-
-    pub fn submit(&self, upload: Upload, time: DateTime<Utc>) -> Result<()> {
-        self.queue(upload, time, &[])
-    }
-
-    fn queue(&self, upload: Upload, time: DateTime<Utc>, originals: &[PathBuf]) -> Result<()> {
+        *self.state.notice.lock().unwrap() = None;
+        let (dir, mib) = {
+            let db = self.state.store.lock().unwrap();
+            (db.pending_dir(), db.file_limit_mib()?)
+        };
+        let server = self.state.server_mib.load(SeqCst);
+        let (upload, file) = match content::snapshot(&paths, mib.min(server) * MIB, &dir) {
+            Ok(snapshot) => snapshot,
+            Err(e) if e.is::<content::TooLarge>() => {
+                let reason = if server < mib {
+                    format!("{e}（服务器限制）")
+                } else {
+                    e.to_string()
+                };
+                *self.state.notice.lock().unwrap() = Some(reason);
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
         self.state
             .store
             .lock()
             .unwrap()
-            .enqueue_with_paths(&upload, time, originals)?;
+            .enqueue_snapshot(&upload, time, &paths, file)?;
+        self.state.dirty();
+        self.state.wake.notify_one();
+        Ok(())
+    }
+
+    pub fn submit(&self, upload: Upload, time: DateTime<Utc>) -> Result<()> {
+        *self.state.notice.lock().unwrap() = None;
+        self.state
+            .store
+            .lock()
+            .unwrap()
+            .enqueue_with_paths(&upload, time, &[])?;
         self.state.dirty();
         self.state.wake.notify_one();
         Ok(())
@@ -258,6 +297,12 @@ impl Client {
         if let Some(paths) = saved.into_iter().find(|paths| content::usable_paths(paths)) {
             return Ok(paths);
         }
+        if matches!(p.kind, Kind::File | Kind::Group) {
+            let Content::Files(paths) = self.resolve(p).await?? else {
+                anyhow::bail!("附件类型不匹配")
+            };
+            return Ok(paths);
+        }
         let pending = state.store.lock().unwrap().pending_data(&p)?;
         let bytes = if let Some(data) = pending {
             data
@@ -310,7 +355,21 @@ impl State {
         if !p.has_data {
             return self.api.resolve(p, &self.cache).await;
         }
-        let content = content::decode(p, self.download_data(p).await?, &self.cache)?;
+        let content = if matches!(p.kind, Kind::File | Kind::Group) {
+            let pending = self.store.lock().unwrap().pending_file(p)?;
+            let file = match pending {
+                Some(file) => file,
+                None => self.download_file(p).await?,
+            };
+            let cache = self.cache.clone();
+            let profile = p.clone();
+            Content::Files(
+                tokio::task::spawn_blocking(move || content::restore_file(&profile, file, &cache))
+                    .await??,
+            )
+        } else {
+            content::decode(p, self.download_data(p).await?, &self.cache)?
+        };
         if let Content::Files(paths) = &content
             && self.store.lock().unwrap().cache_paths(p, paths).is_err()
         {
@@ -417,8 +476,20 @@ impl State {
     }
 
     async fn send_next(&self, latest: i64, formats: bool, hub: &mut Hub) -> Result<bool> {
-        let item = self.store.lock().unwrap().pending()?;
-        let Some(item) = item else { return Ok(false) };
+        let (item, file) = {
+            let db = self.store.lock().unwrap();
+            let Some(item) = db.pending_for(hub.file_mib * MIB)? else {
+                if hub.file_mib < MAX_SYNC_FILE / MIB && db.pending()?.is_some() {
+                    *self.notice.lock().unwrap() = Some(format!(
+                        "服务器上限 {} MiB · 大文件已留在本机，等待服务升级",
+                        hub.file_mib
+                    ));
+                }
+                return Ok(false);
+            };
+            let file = db.pending_file(&item.upload.profile)?;
+            (item, file)
+        };
         let Upload {
             profile,
             bytes,
@@ -441,7 +512,11 @@ impl State {
             let receipt = if c.direct() {
                 hub.commit(&c).await?
             } else {
-                self.api.send_blocks(&c, bytes.as_deref()).await?;
+                if let Some(file) = file {
+                    self.send_file(&mut c, file).await?;
+                } else {
+                    self.api.send_blocks(&c, bytes.as_deref()).await?;
+                }
                 c.publish = should_publish();
                 self.api.commit(&c).await?
             };
@@ -456,6 +531,19 @@ impl State {
             self.dirty();
             return Ok(true);
         }
+        let bytes = if let Some(file) = file {
+            use std::io::Read;
+            let mut data = Vec::new();
+            file.take(MAX_TRANSFER as u64 + 1).read_to_end(&mut data)?;
+            anyhow::ensure!(
+                data.len() <= MAX_TRANSFER
+                    && profile.transfer_data_hash.as_ref() == Some(&api::digest(&data)),
+                "文件快照校验失败"
+            );
+            Some(data)
+        } else {
+            bytes
+        };
         let large = bytes.is_some() || rich.is_some();
         let record = self
             .api
@@ -525,6 +613,9 @@ impl State {
     ) -> Result<()> {
         let mut hub = Hub::connect(&self.api).await?;
         self.fast.store(hub.fast, SeqCst);
+        if self.server_mib.swap(hub.file_mib, SeqCst) < hub.file_mib {
+            *self.notice.lock().unwrap() = None;
+        }
         self.status("正在同步");
         let before = Utc::now().timestamp_micros();
         let start = self.api.time().await?;
@@ -572,7 +663,9 @@ impl State {
                 result=&mut pulling,if loading=>{result?;loading=false;sending=true;}
                 _=self.wake.notified()=>{sending=true;}
                 _=std::future::ready(()),if sending=>{
-                    sending=self.send_next(*latest,index.is_some(),&mut hub).await?;
+                    let result=self.send_next(*latest,index.is_some(),&mut hub).await;
+                    self.progress.store(usize::MAX,SeqCst);
+                    sending=result?;
                     if !sending && !loading {self.flush_deferred().await?;}
                 }
             }
@@ -580,5 +673,55 @@ impl State {
                 self.status("实时同步");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::History;
+    use std::{fs, io::Read};
+
+    #[test]
+    fn queued_file_survives_restart_and_does_not_block_text_on_old_servers() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history.db");
+        let input = dir.path().join("sample.bin");
+        fs::File::create(&input)?.set_len(21 * MIB as u64)?;
+        let mut db = History::open(&path)?;
+        db.bind("one")?;
+        let now = Utc::now();
+        let (upload, file) = content::snapshot(
+            std::slice::from_ref(&input),
+            MAX_SYNC_FILE,
+            &db.pending_dir(),
+        )?;
+        assert!(upload.bytes.is_none() && file.is_some());
+        db.enqueue_snapshot(&upload, now, std::slice::from_ref(&input), file)?;
+        fs::remove_file(&input)?;
+        drop(db);
+        let mut db = History::open(&path)?;
+        db.bind("one")?;
+        let text = Upload::new(Content::Text("last".into()))?;
+        let later = now + chrono::Duration::seconds(1);
+        db.enqueue(&text, later)?;
+        let next = db.pending_for(20 * MIB)?.unwrap();
+        assert!(next.publish && next.upload.profile.id() == text.profile.id());
+        db.finish(&text.profile, later)?;
+        assert!(db.pending_for(20 * MIB)?.is_none());
+        let pending = db.pending()?.unwrap();
+        assert!(!pending.publish);
+        let p = &pending.upload.profile;
+        db.enqueue(&pending.upload, later)?;
+        db.finish(p, now)?;
+        let mut saved = db.pending_file(p)?.unwrap();
+        assert_eq!(saved.metadata()?.len(), 21 * MIB as u64);
+        let mut b = [1];
+        saved.read_exact(&mut b)?;
+        assert_eq!(b, [0]);
+        drop(saved);
+        db.finish(p, later)?;
+        assert_eq!(fs::read_dir(db.pending_dir())?.count(), 0);
+        Ok(())
     }
 }

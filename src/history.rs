@@ -177,6 +177,7 @@ impl History {
              INSERT OR IGNORE INTO display VALUES(1,1,1);
              CREATE TABLE IF NOT EXISTS update_settings(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL);
              INSERT OR IGNORE INTO update_settings VALUES(1,'download');
+             CREATE TABLE IF NOT EXISTS file_settings(id INTEGER PRIMARY KEY CHECK(id=1), mib INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS formats(scope TEXT,key TEXT,PRIMARY KEY(scope,key));
              CREATE TABLE IF NOT EXISTS attachment_paths(scope TEXT,key TEXT,original INTEGER,paths TEXT NOT NULL,PRIMARY KEY(scope,key,original));
              CREATE TABLE IF NOT EXISTS thumbnails(scope TEXT, key TEXT, png BLOB NOT NULL, PRIMARY KEY(scope,key));
@@ -207,6 +208,9 @@ impl History {
             if !db.column_exists(None, table, "rich")? {
                 db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN rich BLOB;"))?;
             }
+        }
+        if !db.column_exists(None, "pending", "spool")? {
+            db.execute_batch("ALTER TABLE pending ADD COLUMN spool TEXT;")?;
         }
         Ok(Self(db, String::new()))
     }
@@ -379,6 +383,55 @@ impl History {
         when: DateTime<Utc>,
         originals: &[PathBuf],
     ) -> Result<()> {
+        self.enqueue_snapshot(upload, when, originals, None)
+    }
+
+    pub(crate) fn pending_dir(&self) -> PathBuf {
+        self.0
+            .path()
+            .and_then(|s| Path::new(s).parent())
+            .map(|p| p.join("pending-files"))
+            .unwrap_or_else(std::env::temp_dir)
+    }
+
+    fn spool(&self, p: &Profile) -> Result<Option<PathBuf>> {
+        let name: Option<String> = self
+            .0
+            .query_row(
+                "SELECT spool FROM pending WHERE scope=? AND key=? AND spool IS NOT NULL",
+                params![self.1, p.id()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        name.map(|n| {
+            if Path::new(&n).file_name() != Some(n.as_ref()) || !n.starts_with("clipneo-") {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            Ok(self.pending_dir().join(n))
+        })
+        .transpose()
+    }
+
+    pub(crate) fn pending_file(&self, p: &Profile) -> anyhow::Result<Option<std::fs::File>> {
+        Ok(self.spool(p)?.map(std::fs::File::open).transpose()?)
+    }
+
+    pub(crate) fn enqueue_snapshot(
+        &mut self,
+        upload: &Upload,
+        when: DateTime<Utc>,
+        originals: &[PathBuf],
+        file: Option<tempfile::NamedTempFile>,
+    ) -> Result<()> {
+        let replacing = file.is_some() || upload.bytes.is_some();
+        let old = if replacing {
+            self.spool(&upload.profile)?
+        } else {
+            None
+        };
+        let name = file
+            .as_ref()
+            .map(|f| f.path().file_name().unwrap().to_string_lossy());
         let tx = self.0.transaction()?;
         if !originals.is_empty() {
             let paths = serde_json::to_string(originals)
@@ -397,18 +450,30 @@ impl History {
             [&self.1],
         )?;
         tx.execute(
-            "INSERT INTO pending(scope,key,profile,data,used,publish,rich) VALUES(?1,?2,?3,?4,?5,1,?6)
-            ON CONFLICT(scope,key) DO UPDATE SET data=coalesce(excluded.data,pending.data),
+            "INSERT INTO pending(scope,key,profile,data,used,publish,rich,spool) VALUES(?1,?2,?3,?4,?5,1,?6,?7)
+            ON CONFLICT(scope,key) DO UPDATE SET
+            profile=CASE WHEN ?8 THEN excluded.profile ELSE pending.profile END,
+            data=CASE WHEN ?8 THEN excluded.data ELSE pending.data END,
+            spool=CASE WHEN ?8 THEN excluded.spool ELSE pending.spool END,
             used=excluded.used,publish=1,rich=excluded.rich",
             params![
                 self.1,
                 upload.profile.id(),
                 encode(&upload.profile)?,
                 upload.bytes,
-                when.timestamp_micros(),upload.rich
+                when.timestamp_micros(),upload.rich,name.as_deref(),replacing
             ],
         )?;
-        tx.commit()
+        let kept = file
+            .map(|f| f.keep().map(|(_, path)| path))
+            .transpose()
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        let result = tx.commit();
+        let discard = if result.is_ok() { old } else { kept };
+        if let Some(path) = discard {
+            let _ = std::fs::remove_file(path);
+        }
+        result
     }
 
     pub(crate) fn uploads_pending(&self) -> Result<bool> {
@@ -417,8 +482,12 @@ impl History {
     }
 
     pub fn pending(&self) -> Result<Option<Pending>> {
-        self.0.query_row("SELECT profile,data,used,publish,rich FROM pending WHERE scope=?1 ORDER BY publish DESC,used DESC LIMIT 1",
-            [&self.1],|r|Ok(Pending{upload:Upload{profile:decode(r.get(0)?)?,bytes:r.get(1)?,rich:r.get(4)?},
+        self.pending_for(clipneo_core::MAX_SYNC_FILE)
+    }
+    pub(crate) fn pending_for(&self, limit: usize) -> Result<Option<Pending>> {
+        self.0.query_row("SELECT profile,data,used,publish,rich FROM pending WHERE scope=?1
+            AND (json_extract(profile,'$.type') NOT IN ('File','Group') OR coalesce(json_extract(profile,'$.size'),0)<=?2) ORDER BY publish DESC,used DESC LIMIT 1",
+            params![self.1,limit as i64],|r|Ok(Pending{upload:Upload{profile:decode(r.get(0)?)?,bytes:r.get(1)?,rich:r.get(4)?},
             when: DateTime::from_timestamp_micros(r.get(2)?).ok_or(rusqlite::Error::InvalidQuery)?,publish:r.get(3)?})).optional()
     }
 
@@ -488,10 +557,16 @@ impl History {
     }
 
     pub fn finish(&self, p: &Profile, when: DateTime<Utc>) -> Result<()> {
-        self.0.execute(
+        let spool = self.spool(p)?;
+        let removed = self.0.execute(
             "DELETE FROM pending WHERE scope=?1 AND key=?2 AND used=?3",
             params![self.1, p.id(), when.timestamp_micros()],
         )?;
+        if removed > 0
+            && let Some(path) = spool
+        {
+            let _ = std::fs::remove_file(path);
+        }
         Ok(())
     }
 
@@ -762,6 +837,28 @@ impl History {
     pub fn set_shortcut(&self, key: &str) -> Result<()> {
         self.0
             .execute("INSERT OR REPLACE INTO shortcut VALUES(1,?1)", [key])?;
+        Ok(())
+    }
+
+    pub fn file_limit_mib(&self) -> Result<usize> {
+        Ok(self
+            .0
+            .query_row("SELECT mib FROM file_settings WHERE id=1", [], |r| {
+                r.get::<_, u32>(0)
+            })
+            .optional()?
+            .map(|n| n as usize)
+            .filter(|n| clipneo_core::FILE_LIMITS.contains(n))
+            .unwrap_or(clipneo_core::DEFAULT_FILE_MIB))
+    }
+    pub fn set_file_limit_mib(&self, mib: usize) -> Result<()> {
+        if !clipneo_core::FILE_LIMITS.contains(&mib) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.0.execute(
+            "INSERT OR REPLACE INTO file_settings VALUES(1,?)",
+            [mib as i64],
+        )?;
         Ok(())
     }
 

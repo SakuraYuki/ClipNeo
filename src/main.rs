@@ -242,7 +242,7 @@ fn main() {
                                 }
                                 Ok::<_,anyhow::Error>(())
                             }).await;
-                            if result.is_err(){write_failed=true;}
+                            if result.is_err_and(|e| !e.is::<clipneo::sync::content::TooLarge>()){write_failed=true;}
                         }
                     }
                 }

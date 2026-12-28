@@ -23,6 +23,7 @@ pub enum Event {
 pub struct Hub {
     socket: Socket,
     pub fast: bool,
+    pub(crate) file_mib: usize,
     queued: std::collections::VecDeque<Value>,
     buffer: String,
     last: Instant,
@@ -52,6 +53,7 @@ impl Hub {
             let mut hub = Self {
                 socket,
                 fast: false,
+                file_mib: clipneo_core::MAX_FILE / clipneo_core::MIB,
                 queued: Default::default(),
                 buffer: String::new(),
                 last: Instant::now(),
@@ -63,6 +65,12 @@ impl Hub {
                 "SignalR 握手失败"
             );
             hub.fast = ack["clipneo"] == 2;
+            if hub.fast
+                && let Some(limit) = ack["maxFileMiB"].as_u64()
+            {
+                hub.file_mib =
+                    (limit as usize).min(clipneo_core::MAX_SYNC_FILE / clipneo_core::MIB);
+            }
             Ok(hub)
         })
         .await?
@@ -76,10 +84,6 @@ impl Hub {
                 return Ok(frame);
             }
             ensure!(self.buffer.len() < 2 * 1024 * 1024, "SignalR 消息过大");
-            ensure!(
-                self.last.elapsed() < Duration::from_secs(45),
-                "SignalR 心跳超时"
-            );
             if self.ping.elapsed() >= Duration::from_secs(12) {
                 self.socket
                     .send(Message::Text("{\"type\":6}\x1e".into()))
@@ -87,6 +91,11 @@ impl Hub {
                 self.ping = Instant::now();
             }
             let Ok(msg) = timeout(Duration::from_secs(5), self.socket.next()).await else {
+                // A long transfer can leave heartbeats waiting in the socket.
+                ensure!(
+                    self.last.elapsed() < Duration::from_secs(45),
+                    "SignalR 心跳超时"
+                );
                 continue;
             };
             self.last = Instant::now();

@@ -95,7 +95,8 @@ async fn live(app: App, mut s: WebSocket, mut events: broadcast::Receiver<String
         request["protocol"] == "json" && request["version"] == 1,
         "unsupported"
     );
-    s.send(Message::Text("{\"clipneo\":2}\x1e".into())).await?;
+    let ack = json!({"clipneo":2, "maxFileMiB":MAX_SYNC_FILE / MIB});
+    s.send(Message::Text(format!("{ack}\x1e").into())).await?;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(12));
     loop {
         tokio::select! {
@@ -164,19 +165,24 @@ async fn data(
     let prefix = headers
         .get(header::RANGE)
         .is_some_and(|h| h == "bytes=0-8191");
-    app.run(move |s| {
-        let m = manifest(&s.db, &key)?;
-        let mut bytes = if prefix {
-            block(&s.db, &m.blocks[0])?
-        } else {
-            attachment(&s.db, &key)?
-        };
-        if prefix {
-            bytes.truncate(8192);
+    let m = app.run(move |s| manifest(&s.db, &key)).await?;
+    let headers = [("X-SyncClipboard-Transfer-Data-Hash", m.digest)];
+    if prefix {
+        let first = m.blocks.into_iter().next().ok_or(Code::NOT_FOUND)?;
+        let mut bytes = app.run(move |s| block(&s.db, &first)).await?;
+        bytes.truncate(8192);
+        return Ok((headers, bytes).into_response());
+    }
+    use futures_util::{StreamExt, stream};
+    let chunks = stream::iter(m.blocks).then(move |hash| {
+        let app = app.clone();
+        async move {
+            app.run(move |s| block(&s.db, &hash))
+                .await
+                .map_err(|_| std::io::Error::other("missing block"))
         }
-        Ok(([("X-SyncClipboard-Transfer-Data-Hash", m.digest)], bytes).into_response())
-    })
-    .await
+    });
+    Ok((headers, axum::body::Body::from_stream(chunks)).into_response())
 }
 async fn thumbnail(State(app): State<App>, Path(hash): Path<String>) -> Http<Vec<u8>> {
     let permit = app
@@ -251,7 +257,7 @@ fn routes(app: App) -> Router {
     .route("/api/v2/commit",post(|State(a):S,Json(c):Json<Commit>|async move{a.run(move|s|s.commit(c).map(Json)).await}))
     .route("/api/v2/missing",post(|State(a):S,Json(hashes):Json<Vec<String>>|async move{
         a.run(move|s|{
-            ensure!(hashes.len()<=MAX_TRANSFER.div_ceil(BLOCK),"too many blocks");
+            ensure!(hashes.len()<=MAX_ARCHIVE.div_ceil(BLOCK),"too many blocks");
             let mut missing=Vec::new();
             for h in hashes{ensure!(valid_hash(&h),"invalid hash");
                 if !s.db.query_row("SELECT EXISTS(SELECT 1 FROM blocks WHERE hash=?)",[&h],|r|r.get::<_,bool>(0))? && !missing.contains(&h){missing.push(h);}

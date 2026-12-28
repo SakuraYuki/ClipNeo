@@ -6,6 +6,13 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 pub const MAX_TEXT: usize = 8 * 1024 * 1024;
 pub const MAX_FILE: usize = 20 * 1024 * 1024;
+// Images, imports and non-chunked legacy requests retain the original budget.
+pub const MIB: usize = 1024 * 1024;
+pub const FILE_LIMITS: [usize; 5] = [20, 50, 100, 200, 500];
+pub const DEFAULT_FILE_MIB: usize = 200;
+pub const MAX_SYNC_FILE: usize = 500 * MIB;
+// Allow ZIP headers for up to 10,000 entries, separately from file contents.
+pub const MAX_ARCHIVE: usize = MAX_SYNC_FILE + 8 * MIB;
 const INLINE: usize = 10240;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

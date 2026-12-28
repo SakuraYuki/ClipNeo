@@ -893,3 +893,79 @@ async fn short_text_latency() -> Result<()> {
     eprintln!("30 samples: p50 {} us, p95 {} us", timings[14], timings[28]);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable native server on 127.0.0.1:15873"]
+async fn large_file_workers() -> Result<()> {
+    use clipneo::{Store, history::History, sync::Client};
+    use clipneo_core::{BLOCK, MIB};
+    use std::{
+        io::{Read, Write},
+        sync::Mutex,
+    };
+    if std::env::var_os("CLIPNEO_TEST_NATIVE").is_none() {
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("history.sqlite3");
+    let store = Store::new(Mutex::new(History::open(&db)?));
+    let sender = Client::start(client()?, store.clone(), 0, |_| {})?;
+    let (tx, rx) = async_channel::unbounded();
+    let receiver = Client::start(
+        client()?,
+        Store::new(Mutex::new(History::memory()?)),
+        0,
+        move |e| {
+            let _ = tx.try_send(e);
+        },
+    )?;
+    until(|| sender.status() == "实时同步" && receiver.status() == "实时同步").await?;
+    let path = temp
+        .path()
+        .join(format!("{}.bin", Utc::now().timestamp_micros()));
+    let copy = |rev| sender.submit_local(Content::Files(vec![path.clone()]), sender.observe(rev));
+    let mut f = fs::File::create(&path)?;
+    assert_eq!(store.lock().unwrap().file_limit_mib()?, 200);
+    f.set_len(200 * MIB as u64 + 1)?;
+    assert!(copy(1).is_err());
+    assert!(sender.transfer_status().unwrap().contains("超过 200 MiB"));
+    assert!(store.lock().unwrap().pending()?.is_none());
+    store.lock().unwrap().set_file_limit_mib(50)?;
+    assert_eq!(History::open(&db)?.file_limit_mib()?, 50);
+    f.set_len(65 * MIB as u64)?;
+    assert!(copy(2).is_err());
+    assert!(sender.transfer_status().unwrap().contains("超过 50 MiB"));
+    store.lock().unwrap().set_file_limit_mib(200)?;
+    for i in 0..130 {
+        f.write_all(&vec![i; BLOCK])?;
+    }
+    drop(f);
+    copy(3)?;
+    fs::remove_file(&path)?;
+    until(|| sender.transfer_status().is_some_and(|s| s.contains('%'))).await?;
+    let Content::Files(paths) = timeout(Duration::from_secs(90), rx.recv()).await??.content else {
+        anyhow::bail!("expected file")
+    };
+    let mut restored = fs::File::open(&paths[0])?;
+    let mut block = vec![0; BLOCK];
+    for i in 0..130 {
+        restored.read_exact(&mut block)?;
+        ensure!(block.iter().all(|b| *b == i));
+    }
+    assert_eq!(restored.read(&mut block)?, 0);
+    drop(restored);
+    fs::remove_file(&paths[0])?;
+    fs::File::create(&path)?.set_len(200 * MIB as u64)?;
+    copy(4)?;
+    let Content::Files(paths) = timeout(Duration::from_secs(90), rx.recv()).await??.content else {
+        anyhow::bail!("expected boundary file")
+    };
+    assert_eq!(paths[0].metadata()?.len(), 200 * MIB as u64);
+    fs::remove_file(&paths[0])?;
+    until(|| {
+        sender.transfer_status().is_none() && store.lock().unwrap().pending().unwrap().is_none()
+    })
+    .await?;
+    assert_eq!(fs::read_dir(temp.path().join("pending-files"))?.count(), 0);
+    Ok(())
+}

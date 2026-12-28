@@ -446,6 +446,26 @@ impl Panel {
         } else {
             shortcut::label(candidate)
         };
+        let selected = self.history.lock().unwrap().file_limit_mib().ok();
+        let mut sizes = controls();
+        for mib in clipneo_core::FILE_LIMITS {
+            sizes = sizes.child(Self::action(
+                ("file-limit", mib),
+                format!("{mib} MiB"),
+                selected == Some(mib),
+                cx,
+                move |s, _, cx| {
+                    s.manage.feedback = s
+                        .history
+                        .lock()
+                        .unwrap()
+                        .set_file_limit_mib(mib)
+                        .err()
+                        .map(|_| "无法保存文件上传上限".into());
+                    cx.notify();
+                },
+            ));
+        }
         let body = div()
             .child(section("全局快捷键  ·  仅本机"))
             .child(line(
@@ -464,6 +484,11 @@ impl Panel {
             } else {
                 "使用 Ctrl、Alt 或 Windows 键搭配其他按键。回车粘贴，Shift + 回车仅复制。"
             }))
+            .child(section("文件同步  ·  仅本机"))
+            .child(line("单次上传上限", sizes))
+            .child(hint(
+                "多选文件和文件夹按压缩前的总大小计算。图片仍限 20 MiB。",
+            ))
             .child(section("列表显示  ·  修改后立即生效"))
             .child(line(
                 "列表间距",

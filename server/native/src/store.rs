@@ -103,7 +103,7 @@ fn bind_data(
     mut blocks: Vec<String>,
 ) -> Result<()> {
     let key = p.id();
-    let bytes = if let Some(data) = inline {
+    let (size, transfer, text) = if let Some(data) = inline {
         ensure!(
             blocks.is_empty() && data.len() <= MAX_TRANSFER,
             "invalid inline payload"
@@ -118,15 +118,34 @@ fn bind_data(
             add_block(db, &h, &[])?;
             blocks.push(h);
         }
-        data
+        (data.len(), digest(&data), data)
     } else if !blocks.is_empty() {
-        join(db, &blocks)?
+        use sha2::{Digest, Sha256};
+        let limit = match p.kind {
+            Kind::Text => MAX_TEXT,
+            Kind::Image => MAX_FILE,
+            Kind::File => MAX_SYNC_FILE,
+            Kind::Group => MAX_ARCHIVE,
+        };
+        ensure!(blocks.len() <= limit.div_ceil(BLOCK), "too many blocks");
+        let mut size = 0;
+        let mut hash = Sha256::new();
+        let mut text = Vec::new();
+        for h in &blocks {
+            let data = block(db, h)?;
+            size += data.len();
+            ensure!(size <= limit, "attachment too large");
+            hash.update(&data);
+            if p.kind == Kind::Text {
+                text.extend_from_slice(&data);
+            }
+        }
+        (size, format!("{:X}", hash.finalize()), text)
     } else {
         let m = manifest(db, &key)?;
         p.transfer_data_hash = Some(m.digest);
         return Ok(());
     };
-    let transfer = digest(&bytes);
     ensure!(
         p.transfer_data_hash
             .as_ref()
@@ -135,22 +154,28 @@ fn bind_data(
     );
     match p.kind {
         Kind::Text => {
-            let profile = Profile::text(std::str::from_utf8(&bytes)?);
+            let profile = Profile::text(std::str::from_utf8(&text)?);
             ensure!(
-                profile.has_data && bytes.len() <= MAX_TEXT && profile.hash == p.hash,
+                profile.has_data && size <= MAX_TEXT && profile.hash == p.hash,
                 "invalid long text"
             );
             *p = profile;
         }
         Kind::Image | Kind::File => {
             ensure!(
-                bytes.len() <= MAX_FILE
-                    && digest(format!("{}|{transfer}", p.text).as_bytes()) == p.hash,
+                size <= if p.kind == Kind::Image {
+                    MAX_FILE
+                } else {
+                    MAX_SYNC_FILE
+                } && digest(format!("{}|{transfer}", p.text).as_bytes()) == p.hash,
                 "bad file identity"
             );
-            p.size = Some(bytes.len() as u64);
+            p.size = Some(size as u64);
         }
-        Kind::Group => ensure!(bytes.len() <= MAX_FILE, "group too large"),
+        Kind::Group => ensure!(
+            size <= MAX_ARCHIVE && p.size.unwrap_or(0) <= MAX_SYNC_FILE as u64,
+            "group too large"
+        ),
     }
     p.transfer_data_hash = Some(transfer.clone());
     let m = Manifest {

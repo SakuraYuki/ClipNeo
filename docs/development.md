@@ -44,7 +44,7 @@ cargo test --workspace --release --locked
 
 ## 打包 macOS 客户端
 
-安装 Xcode 命令行工具后运行 `./packaging/macos.sh`。脚本在 `target/macos.noindex` 内临时打包，签名并压缩后自动清理临时目录。Apple 芯片版本的产物形如 `dist/ClipNeo-0.7.12/ClipNeo-0.7.12-macOS-arm64.zip`。
+安装 Xcode 命令行工具后运行 `./packaging/macos.sh`。脚本在 `target/macos.noindex` 内临时打包，签名并压缩后自动清理临时目录。Apple 芯片版本的产物形如 `dist/ClipNeo-0.7.13/ClipNeo-0.7.13-macOS-arm64.zip`。
 
 签名优先使用环境变量 `CLIPNEO_SIGN_IDENTITY`，其次读取本机 `packaging/.signing-identity` 中的证书指纹。两者都未配置时使用临时签名。公开发布包用 `CLIPNEO_SIGN_IDENTITY=- ./packaging/macos.sh` 构建，不要把本机签名配置或私钥加入源码包。
 
@@ -58,7 +58,7 @@ cargo test --workspace --release --locked
 
 ### 在 Windows 上构建
 
-安装 Rust MSVC 工具链、Visual Studio 的“使用 C++ 的桌面开发”和包含 `fxc.exe` 的 Windows SDK，运行 `packaging\windows.cmd`。产物形如 `dist\ClipNeo-0.7.12\ClipNeo.exe`。若 GPUI 找不到着色器编译器，将 `GPUI_FXC_PATH` 指向 SDK 中的 `fxc.exe`。
+安装 Rust MSVC 工具链、Visual Studio 的“使用 C++ 的桌面开发”和包含 `fxc.exe` 的 Windows SDK，运行 `packaging\windows.cmd`。产物形如 `dist\ClipNeo-0.7.13\ClipNeo.exe`。若 GPUI 找不到着色器编译器，将 `GPUI_FXC_PATH` 指向 SDK 中的 `fxc.exe`。
 
 ### 在 Mac 上交叉构建
 

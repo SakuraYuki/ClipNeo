@@ -285,6 +285,7 @@ impl Panel {
         .detach();
         query.update(cx, |input, cx| input.focus(window, cx));
         if let Some((sync, mut seen)) = client.clone() {
+            let mut transfer = sync.transfer_status();
             let database = history.clone();
             cx.spawn(async move |weak, cx| {
                 loop {
@@ -293,6 +294,13 @@ impl Panel {
                         .await;
                     if weak.upgrade().is_none() {
                         break;
+                    }
+                    let status = sync.transfer_status();
+                    if status != transfer {
+                        transfer = status;
+                        if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
                     }
                     let current = sync.changed();
                     if seen == current {
@@ -1256,22 +1264,23 @@ impl Panel {
                     .border_color(rgb(0xe6ebed))
                     .text_size(px(12.))
                     .text_color(rgb(0x60717b))
-                    .child(
-                        div().flex_1().min_w_0().truncate().child(
-                            self.manage.feedback.clone().unwrap_or_else(|| {
-                                match self.manage.mode {
-                                    Mode::Batch => {
-                                        "点击选择多条记录，可先搜索再全选。省略号表示正在上传。"
-                                            .into()
-                                    }
-                                    Mode::Move => "选择目标组，每条记录只属于一个组。".into(),
-                                    Mode::Name(_) => "输入名称后按回车保存。".into(),
-                                    Mode::Dissolve(_) | Mode::Confirm => "按 Esc 取消".into(),
-                                    _ => hint.into(),
+                    .child(div().flex_1().min_w_0().truncate().child(
+                        self.manage.feedback.clone().unwrap_or_else(|| {
+                            match self.manage.mode {
+                                Mode::Batch => {
+                                    "点击选择多条记录，可先搜索再全选。省略号表示正在上传。".into()
                                 }
-                            }),
-                        ),
-                    )
+                                Mode::Move => "选择目标组，每条记录只属于一个组。".into(),
+                                Mode::Name(_) => "输入名称后按回车保存。".into(),
+                                Mode::Dissolve(_) | Mode::Confirm => "按 Esc 取消".into(),
+                                _ => self
+                                    .client
+                                    .as_ref()
+                                    .and_then(Client::transfer_status)
+                                    .unwrap_or_else(|| hint.into()),
+                            }
+                        }),
+                    ))
                     .when(
                         self.manage.mode == Mode::Browse && !needs_permission && registered,
                         |el| {

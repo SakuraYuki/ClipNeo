@@ -1,11 +1,13 @@
 use super::api::{Api, Kind, MAX_FILE, MAX_TEXT, Profile, digest};
 use anyhow::{Context, Result, ensure};
 use arboard::ImageData;
+use clipneo_core::{BLOCK, MAX_ARCHIVE, MAX_SYNC_FILE, MIB};
 use image::ImageEncoder;
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{Cursor, Read, Write},
+    io::{Cursor, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -65,60 +67,163 @@ fn group_hash(entries: BTreeMap<String, String>) -> String {
     digest(entries.into_values().collect::<String>().as_bytes())
 }
 
-fn add_path(
-    zip: &mut ZipWriter<Cursor<Vec<u8>>>,
-    entries: &mut BTreeMap<String, String>,
-    total: &mut usize,
+#[derive(Debug)]
+pub struct TooLarge(u64, usize);
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "未同步 · 文件合计 {:.2} MiB，超过 {} MiB 上限",
+            (self.0 as f64 * 100. / MIB as f64).ceil() / 100.,
+            self.1 / MIB
+        )
+    }
+}
+impl std::error::Error for TooLarge {}
+
+fn list_files(
+    paths: &mut Vec<(String, PathBuf)>,
+    total: &mut u64,
     path: &Path,
     prefix: &str,
 ) -> Result<()> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(
-        !meta.is_symlink() && entries.len() < 10000 && prefix.len() < 4096,
+        !meta.is_symlink() && paths.len() < 10000 && prefix.len() < 4096,
         "目录含有链接或项目过多"
     );
-    let name = format!("{prefix}{}", filename(path)?);
-    ensure!(
-        !entries.contains_key(&name) && !entries.contains_key(&format!("{name}/")),
-        "文件重名"
-    );
+    let mut name = format!("{prefix}{}", filename(path)?);
     if meta.is_dir() {
-        let dir = format!("{name}/");
-        zip.add_directory(&dir, SimpleFileOptions::default())?;
-        entries.insert(dir.clone(), format!("D|{dir}\0"));
+        name.push('/');
+    }
+    paths.push((name.clone(), path.to_owned()));
+    if meta.is_dir() {
         for file in fs::read_dir(path)? {
-            add_path(zip, entries, total, &file?.path(), &dir)?;
+            list_files(paths, total, &file?.path(), &name)?;
         }
     } else {
-        let data = read_file(path, MAX_FILE - *total)?;
-        *total += data.len();
-        zip.start_file(&name, SimpleFileOptions::default())?;
-        zip.write_all(&data)?;
-        entries.insert(
-            name.clone(),
-            format!("F|{name}|{}|{}\0", data.len(), digest(&data)),
-        );
+        ensure!(meta.is_file(), "不是普通文件");
+        *total = total.checked_add(meta.len()).context("文件过大")?;
     }
     Ok(())
 }
 
-fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    let meta = fs::symlink_metadata(path)?;
-    ensure!(
-        meta.is_file() && meta.len() <= limit as u64,
-        "文件超过 20 MiB 或不是普通文件"
-    );
-    let mut data = Vec::new();
-    fs::File::open(path)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut data)?;
-    ensure!(data.len() <= limit, "文件超出限制");
-    Ok(data)
+// Hash uncompressed bytes as they are copied. Never allocate a whole archive entry.
+fn copy_entry(
+    mut input: impl Read,
+    mut output: impl Write,
+    limit: usize,
+) -> Result<(usize, String)> {
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    let mut size = 0;
+    loop {
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        size += n;
+        ensure!(size <= limit, "文件内容超出限制");
+        output.write_all(&buffer[..n])?;
+        hash.update(&buffer[..n]);
+    }
+    Ok((size, format!("{:X}", hash.finalize())))
+}
+
+fn write_files(
+    paths: &[PathBuf],
+    limit: usize,
+    mut dest: impl Write + Read + Seek,
+) -> Result<Profile> {
+    ensure!(!paths.is_empty(), "没有文件");
+    let mut files = Vec::new();
+    let mut roots = std::collections::HashSet::new();
+    let mut total = 0;
+    let mut names = Vec::new();
+    for path in paths {
+        let name = filename(path)?;
+        ensure!(roots.insert(name), "文件重名");
+        names.push(name);
+        list_files(&mut files, &mut total, path, "")?;
+    }
+    if total > limit as u64 {
+        return Err(TooLarge(total, limit).into());
+    }
+    let text = names.join("\n");
+    ensure!(text.len() <= 128 * 1024, "文件名总长度过长");
+    let (kind, hash, transfer, data_name) = if paths.len() == 1 && paths[0].is_file() {
+        let (size, transfer) = copy_entry(fs::File::open(&paths[0])?, &mut dest, limit)?;
+        ensure!(size as u64 == total, "复制时文件大小发生变化");
+        (
+            Kind::File,
+            file_hash(&text, &transfer),
+            transfer,
+            text.clone(),
+        )
+    } else {
+        let mut zip = ZipWriter::new(&mut dest);
+        let mut entries = BTreeMap::new();
+        let mut size = 0;
+        for (name, path) in files {
+            let line = if name.ends_with('/') {
+                zip.add_directory(&name, SimpleFileOptions::default())?;
+                format!("D|{name}\0")
+            } else {
+                zip.start_file(&name, SimpleFileOptions::default())?;
+                let (n, hash) = copy_entry(fs::File::open(path)?, &mut zip, limit - size)?;
+                size += n;
+                format!("F|{name}|{n}|{hash}\0")
+            };
+            entries.insert(name, line);
+        }
+        zip.finish()?;
+        ensure!(size as u64 == total, "复制时文件大小发生变化");
+        dest.rewind()?;
+        let (_, transfer) = copy_entry(&mut dest, std::io::sink(), MAX_ARCHIVE)?;
+        let data_name = format!("File_{transfer}.zip");
+        (Kind::Group, group_hash(entries), transfer, data_name)
+    };
+    Ok(Profile {
+        kind,
+        hash,
+        text,
+        has_data: true,
+        data_name: Some(data_name),
+        size: Some(total),
+        transfer_data_hash: Some(transfer),
+        synced_at: None,
+    })
+}
+
+pub(super) fn snapshot(
+    paths: &[PathBuf],
+    limit: usize,
+    dir: &Path,
+) -> Result<(Upload, Option<tempfile::NamedTempFile>)> {
+    fs::create_dir_all(dir)?;
+    let mut file = tempfile::Builder::new()
+        .prefix("clipneo-")
+        .tempfile_in(dir)?;
+    let profile = write_files(paths, limit, file.as_file_mut())?;
+    file.rewind()?;
+    let mut upload = Upload {
+        profile,
+        bytes: None,
+        rich: None,
+    };
+    if file.as_file().metadata()?.len() <= BLOCK as u64 {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        upload.bytes = Some(bytes);
+        return Ok((upload, None));
+    }
+    file.as_file().sync_all()?;
+    Ok((upload, Some(file)))
 }
 
 impl Upload {
     pub fn new(content: Content) -> Result<Self> {
-        let (kind, text, bytes, group) = match content {
+        let (text, bytes) = match content {
             Content::Rich(text, rich) => {
                 let mut upload = Self::new(Content::Text(text))?;
                 upload.rich = Some(rich.into_bytes());
@@ -146,37 +251,26 @@ impl Upload {
                 )?;
                 ensure!(bytes.len() <= MAX_FILE, "图片超过 20 MiB");
                 let name = format!("Image_{}.png", &digest(&bytes)[..16]);
-                (Kind::Image, name, bytes, None)
+                (name, bytes)
             }
-            Content::Files(paths) if paths.len() == 1 && paths[0].is_file() => (
-                Kind::File,
-                filename(&paths[0])?.to_owned(),
-                read_file(&paths[0], MAX_FILE)?,
-                None,
-            ),
             Content::Files(paths) => {
-                ensure!(!paths.is_empty(), "没有文件");
-                let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-                let mut entries = BTreeMap::new();
-                let mut size = 0;
-                let mut names = Vec::new();
-                for path in paths {
-                    names.push(filename(&path)?.to_owned());
-                    add_path(&mut zip, &mut entries, &mut size, &path, "")?;
-                }
-                (
-                    Kind::Group,
-                    names.join("\n"),
-                    zip.finish()?.into_inner(),
-                    Some((group_hash(entries), size)),
-                )
+                // Bounded legacy API used for multipart uploads.
+                let mut dest = Cursor::new(Vec::new());
+                let profile = write_files(&paths, MAX_FILE, &mut dest)?;
+                return Ok(Self {
+                    profile,
+                    bytes: Some(dest.into_inner()),
+                    rich: None,
+                });
             }
         };
         let transfer = digest(&bytes);
-        let (hash, size, name) = match group {
-            Some((hash, size)) => (hash, size, format!("File_{transfer}.zip")),
-            None => (file_hash(&text, &transfer), bytes.len(), text.clone()),
-        };
+        let (kind, hash, size, name) = (
+            Kind::Image,
+            file_hash(&text, &transfer),
+            bytes.len(),
+            text.clone(),
+        );
         Ok(Self {
             profile: Profile {
                 kind,
@@ -194,8 +288,8 @@ impl Upload {
     }
 }
 
-fn extract(bytes: Vec<u8>, root: &Path, hash: &str) -> Result<Vec<PathBuf>> {
-    let mut zip = ZipArchive::new(Cursor::new(bytes))?;
+fn extract(bytes: impl Read + Seek, root: &Path, hash: &str, limit: usize) -> Result<Vec<PathBuf>> {
+    let mut zip = ZipArchive::new(bytes)?;
     ensure!(zip.len() <= 10000, "压缩包条目过多");
     let mut entries = BTreeMap::new();
     let mut size = 0;
@@ -219,14 +313,10 @@ fn extract(bytes: Vec<u8>, root: &Path, hash: &str) -> Result<Vec<PathBuf>> {
             fs::create_dir_all(&dest)?;
             format!("D|{name}\0")
         } else {
-            let mut data = Vec::new();
-            file.take((MAX_FILE - size + 1) as u64)
-                .read_to_end(&mut data)?;
-            size += data.len();
-            ensure!(size <= MAX_FILE, "解压后超过 20 MiB");
             fs::create_dir_all(dest.parent().context("文件路径不完整")?)?;
-            fs::File::create_new(&dest)?.write_all(&data)?;
-            format!("F|{name}|{}|{}\0", data.len(), digest(&data))
+            let (n, sum) = copy_entry(file, fs::File::create_new(&dest)?, limit - size)?;
+            size += n;
+            format!("F|{name}|{n}|{sum}\0")
         };
         entries.insert(name, line);
     }
@@ -235,6 +325,31 @@ fn extract(bytes: Vec<u8>, root: &Path, hash: &str) -> Result<Vec<PathBuf>> {
         "文件组内容不匹配"
     );
     Ok(top)
+}
+
+pub(super) fn restore_file(
+    p: &Profile,
+    mut source: fs::File,
+    cache: &Path,
+) -> Result<Vec<PathBuf>> {
+    p.validate()?;
+    let dir = tempfile::tempdir_in(cache)?;
+    source.rewind()?;
+    let paths = if p.kind == Kind::Group {
+        extract(source, dir.path(), &p.hash, MAX_SYNC_FILE)?
+    } else {
+        ensure!(p.kind == Kind::File, "不是文件");
+        safe_part(&p.text)?;
+        let path = dir.path().join(&p.text);
+        let (_, hash) = copy_entry(source, fs::File::create_new(&path)?, MAX_SYNC_FILE)?;
+        ensure!(
+            file_hash(&p.text, &hash).eq_ignore_ascii_case(&p.hash),
+            "文件内容不匹配"
+        );
+        vec![path]
+    };
+    let _ = dir.keep();
+    Ok(paths)
 }
 
 impl Api {
@@ -299,7 +414,7 @@ pub(super) fn save_attachment(p: &Profile, bytes: Vec<u8>, cache: &Path) -> Resu
     ensure!(p.kind != Kind::Text, "不是附件");
     let dir = tempfile::tempdir_in(cache)?;
     let paths = if p.kind == Kind::Group {
-        extract(bytes, dir.path(), &p.hash)?
+        extract(Cursor::new(bytes), dir.path(), &p.hash, MAX_SYNC_FILE)?
     } else {
         verify_file(p, &bytes)?;
         let mut dest = dir.path().join(&p.text);
@@ -354,6 +469,25 @@ mod tests {
         fs::write(folder.join("内容.txt"), "test")?;
         let file = dir.path().join("另一个文件.txt");
         fs::write(&file, "second")?;
+        let paths = [folder.clone(), file.clone()];
+        assert!(matches!(
+            snapshot(&paths, 9, dir.path())
+                .err()
+                .unwrap()
+                .downcast::<TooLarge>()?,
+            TooLarge(10, 9)
+        ));
+        let (group, _) = snapshot(&paths, 10, dir.path())?;
+        assert_eq!(group.profile.size, Some(10));
+        assert!(
+            extract(
+                Cursor::new(group.bytes.unwrap()),
+                tempfile::tempdir()?.path(),
+                &group.profile.hash,
+                9
+            )
+            .is_err()
+        );
         for paths in [vec![folder.clone()], vec![folder.clone(), file]] {
             let upload = Upload::new(Content::Files(paths.clone()))?;
             let restored = save_attachment(&upload.profile, upload.bytes.unwrap(), dir.path())?;
@@ -378,7 +512,7 @@ mod tests {
             zip.start_file(name, SimpleFileOptions::default()).unwrap();
             let bytes = zip.finish().unwrap().into_inner();
             let cache = tempfile::tempdir().unwrap();
-            assert!(extract(bytes, cache.path(), "").is_err());
+            assert!(extract(Cursor::new(bytes), cache.path(), "", MAX_FILE).is_err());
             assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 0);
         }
     }
